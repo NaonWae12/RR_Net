@@ -90,3 +90,11 @@ type VoucherUsage struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
+
+// VoucherCleanupInfo holds the minimal fields needed to clean up related resources after voucher deletion.
+type VoucherCleanupInfo struct {
+	ID        uuid.UUID
+	PackageID uuid.UUID
+	RouterID  *uuid.UUID
+	Code      string
+}

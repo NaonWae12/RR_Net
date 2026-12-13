@@ -295,26 +295,36 @@ func (h *VoucherHandler) UpdateVoucher(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func writeVoucherJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
 func (h *VoucherHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 	idStr := getParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
-		http.Error(w, `{"error":"Invalid voucher ID"}`, http.StatusBadRequest)
+		log.Warn().Str("voucher_id", idStr).Msg("DeleteVoucher: invalid voucher ID")
+		writeVoucherJSONError(w, http.StatusBadRequest, "Invalid voucher ID")
 		return
 	}
 
 	if err := h.voucherService.DeleteVoucher(r.Context(), id); err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
+		log.Error().Err(err).Str("voucher_id", id.String()).Msg("DeleteVoucher failed")
+		writeVoucherJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
+	log.Info().Str("voucher_id", id.String()).Msg("DeleteVoucher succeeded")
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *VoucherHandler) DeleteBatch(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := auth.GetTenantID(r.Context())
 	if !ok {
-		http.Error(w, `{"error":"No tenant context"}`, http.StatusBadRequest)
+		log.Warn().Msg("DeleteBatch: missing tenant context")
+		writeVoucherJSONError(w, http.StatusBadRequest, "No tenant context")
 		return
 	}
 
@@ -322,7 +332,8 @@ func (h *VoucherHandler) DeleteBatch(w http.ResponseWriter, r *http.Request) {
 	createdAtStr := r.URL.Query().Get("created_at")
 
 	if batchIDStr == "" && createdAtStr == "" {
-		http.Error(w, `{"error":"batch_id or created_at query param is required"}`, http.StatusBadRequest)
+		log.Warn().Str("tenant_id", tenantID.String()).Msg("DeleteBatch: missing batch_id and created_at")
+		writeVoucherJSONError(w, http.StatusBadRequest, "batch_id or created_at query param is required")
 		return
 	}
 
@@ -336,23 +347,35 @@ func (h *VoucherHandler) DeleteBatch(w http.ResponseWriter, r *http.Request) {
 
 	if targetUUIDStr != "" {
 		batchID, err := uuid.Parse(targetUUIDStr)
-		if err == nil {
-			if err := h.voucherService.DeleteBatchByID(r.Context(), tenantID, batchID); err != nil {
-				http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
+		if err != nil {
+			log.Warn().Err(err).Str("tenant_id", tenantID.String()).Str("batch_id", targetUUIDStr).Msg("DeleteBatch: invalid batch_id UUID")
+			writeVoucherJSONError(w, http.StatusBadRequest, "Invalid batch_id format")
 			return
 		}
+		if err := h.voucherService.DeleteBatchByID(r.Context(), tenantID, batchID); err != nil {
+			log.Error().Err(err).Str("tenant_id", tenantID.String()).Str("batch_id", batchID.String()).Msg("DeleteBatchByID failed")
+			writeVoucherJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		log.Info().Str("tenant_id", tenantID.String()).Str("batch_id", batchID.String()).Msg("DeleteBatchByID succeeded")
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 
 	// Priority 2: Fallback to parsing created_at timestamp string
 	var createdAt time.Time
 	var err error
-	
+
 	formats := []string{
+		time.RFC3339Nano,
 		time.RFC3339,
+		"2006-01-02T15:04:05.999999Z07:00",
 		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02T15:04:05.999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999",
 		"2006-01-02 15:04:05",
 	}
 
@@ -364,14 +387,17 @@ func (h *VoucherHandler) DeleteBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		http.Error(w, `{"error":"Invalid format for created_at: `+err.Error()+`"}`, http.StatusBadRequest)
+		log.Warn().Err(err).Str("tenant_id", tenantID.String()).Str("created_at", createdAtStr).Msg("DeleteBatch: invalid created_at format")
+		writeVoucherJSONError(w, http.StatusBadRequest, "Invalid format for created_at: "+err.Error())
 		return
 	}
 
 	if err := h.voucherService.DeleteBatch(r.Context(), tenantID, createdAt); err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusInternalServerError)
+		log.Error().Err(err).Str("tenant_id", tenantID.String()).Str("created_at", createdAtStr).Msg("DeleteBatch failed")
+		writeVoucherJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
+	log.Info().Str("tenant_id", tenantID.String()).Str("created_at", createdAtStr).Msg("DeleteBatch succeeded")
 	w.WriteHeader(http.StatusNoContent)
 }
