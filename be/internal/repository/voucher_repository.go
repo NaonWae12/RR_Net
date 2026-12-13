@@ -433,6 +433,16 @@ func (r *VoucherRepository) DeleteVouchersByBatchID(ctx context.Context, tenantI
 	return err
 }
 
+// DeleteBatchVouchersByBatchID atomically deletes all vouchers in a batch and returns minimal cleanup metadata.
+func (r *VoucherRepository) DeleteBatchVouchersByBatchID(ctx context.Context, tenantID uuid.UUID, batchID uuid.UUID) ([]voucher.VoucherCleanupInfo, error) {
+	query := `
+		DELETE FROM vouchers
+		WHERE tenant_id = $1 AND batch_id = $2
+		RETURNING id, package_id, router_id, code
+	`
+	return r.scanCleanupInfoRows(ctx, query, tenantID, batchID)
+}
+
 func (r *VoucherRepository) DeleteVouchersByCreatedAt(ctx context.Context, tenantID uuid.UUID, createdAt time.Time) error {
 	query := `
 		DELETE FROM vouchers 
@@ -445,6 +455,42 @@ func (r *VoucherRepository) DeleteVouchersByCreatedAt(ctx context.Context, tenan
 	`
 	_, err := r.db.Exec(ctx, query, tenantID, createdAt)
 	return err
+}
+
+// DeleteBatchVouchersByCreatedAt atomically deletes vouchers matching the created_at range and returns minimal cleanup metadata.
+func (r *VoucherRepository) DeleteBatchVouchersByCreatedAt(ctx context.Context, tenantID uuid.UUID, createdAt time.Time) ([]voucher.VoucherCleanupInfo, error) {
+	query := `
+		DELETE FROM vouchers
+		WHERE tenant_id = $1
+		  AND (
+			created_at = $2
+			OR date_trunc('second', created_at) = date_trunc('second', $2::timestamptz)
+			OR created_at BETWEEN $2::timestamptz - INTERVAL '2 seconds' AND $2::timestamptz + INTERVAL '2 seconds'
+		  )
+		RETURNING id, package_id, router_id, code
+	`
+	return r.scanCleanupInfoRows(ctx, query, tenantID, createdAt)
+}
+
+func (r *VoucherRepository) scanCleanupInfoRows(ctx context.Context, query string, args ...interface{}) ([]voucher.VoucherCleanupInfo, error) {
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []voucher.VoucherCleanupInfo
+	for rows.Next() {
+		var item voucher.VoucherCleanupInfo
+		if err := rows.Scan(&item.ID, &item.PackageID, &item.RouterID, &item.Code); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // ConsumeVoucherAtomic atomically marks a voucher as used

@@ -816,17 +816,17 @@ func (s *VoucherService) ListVouchers(ctx context.Context, tenantID uuid.UUID, l
 	return s.voucherRepo.ListVouchersByTenant(ctx, tenantID, limit, offset, status, search)
 }
 
-func (s *VoucherService) asyncCleanupMikroTikBatch(batchVouchers []*voucher.Voucher, tenantID uuid.UUID) {
+func (s *VoucherService) asyncCleanupMikroTikBatch(batchVouchers []voucher.VoucherCleanupInfo, tenantID uuid.UUID) {
 	if len(batchVouchers) == 0 {
 		return
 	}
-	go func(vList []*voucher.Voucher, tID uuid.UUID) {
+	go func(vList []voucher.VoucherCleanupInfo, tID uuid.UUID) {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
 		routerVouchers := make(map[uuid.UUID][]string)
 		hasGlobal := false
-		
+
 		for _, v := range vList {
 			if v.RouterID != nil {
 				routerVouchers[*v.RouterID] = append(routerVouchers[*v.RouterID], v.Code)
@@ -837,7 +837,7 @@ func (s *VoucherService) asyncCleanupMikroTikBatch(batchVouchers []*voucher.Vouc
 
 		for rid, codes := range routerVouchers {
 			router, err := s.routerRepo.GetByID(bgCtx, rid)
-			if err != nil || router.Status != network.RouterStatusOnline {
+			if err != nil || router.Status != network.RouterStatusOnline || router.Type != network.RouterTypeMikroTik {
 				continue
 			}
 			addr := net.JoinHostPort(router.Host, strconv.Itoa(router.APIPort))
@@ -851,7 +851,7 @@ func (s *VoucherService) asyncCleanupMikroTikBatch(batchVouchers []*voucher.Vouc
 		if hasGlobal {
 			routers, _ := s.routerRepo.ListByTenant(bgCtx, tID)
 			for _, router := range routers {
-				if _, ok := routerVouchers[router.ID]; ok || router.Status != network.RouterStatusOnline {
+				if _, ok := routerVouchers[router.ID]; ok || router.Status != network.RouterStatusOnline || router.Type != network.RouterTypeMikroTik {
 					continue
 				}
 				addr := net.JoinHostPort(router.Host, strconv.Itoa(router.APIPort))
@@ -867,69 +867,53 @@ func (s *VoucherService) asyncCleanupMikroTikBatch(batchVouchers []*voucher.Vouc
 	}(batchVouchers, tenantID)
 }
 
+func (s *VoucherService) cleanupDeletedBatchResources(ctx context.Context, tenantID uuid.UUID, deleted []voucher.VoucherCleanupInfo) {
+	if len(deleted) == 0 {
+		return
+	}
+
+	// Cleanup MikroTik in background if package uses radius_auth_only
+	pkg, err := s.voucherRepo.GetPackageByID(ctx, deleted[0].PackageID)
+	if err == nil && pkg.RateLimitMode == "radius_auth_only" {
+		s.asyncCleanupMikroTikBatch(deleted, tenantID)
+	}
+
+	// Cleanup finance transactions for these vouchers if any were recorded
+	if s.financeService != nil {
+		vIDs := make([]uuid.UUID, 0, len(deleted))
+		for _, v := range deleted {
+			vIDs = append(vIDs, v.ID)
+		}
+		if err := s.financeService.DeleteTransactionsBySourceIDs(ctx, tenantID, string(finance.TransactionSourceVoucherUsage), vIDs); err != nil {
+			log.Warn().Err(err).Str("tenant_id", tenantID.String()).Int("voucher_count", len(vIDs)).Msg("Failed to cleanup finance transactions for deleted voucher batch")
+		}
+	}
+}
+
 func (s *VoucherService) DeleteBatchByID(ctx context.Context, tenantID uuid.UUID, batchID uuid.UUID) error {
-	// 1. Get vouchers in this batch directly from DB
-	batchVouchers, err := s.voucherRepo.GetVouchersByBatchID(ctx, tenantID, batchID)
+	deleted, err := s.voucherRepo.DeleteBatchVouchersByBatchID(ctx, tenantID, batchID)
 	if err != nil {
 		return err
 	}
-
-	if len(batchVouchers) == 0 {
+	if len(deleted) == 0 {
 		return fmt.Errorf("batch not found or already deleted")
 	}
 
-	// 2. Cleanup MikroTik if needed (Backgrounding)
-	if len(batchVouchers) > 0 {
-		pkg, err := s.voucherRepo.GetPackageByID(ctx, batchVouchers[0].PackageID)
-		if err == nil && pkg.RateLimitMode == "radius_auth_only" {
-			s.asyncCleanupMikroTikBatch(batchVouchers, tenantID)
-		}
-	}
-
-	// 3. Cleanup finance transactions for these vouchers if any were recorded
-	if s.financeService != nil && len(batchVouchers) > 0 {
-		vIDs := make([]uuid.UUID, 0, len(batchVouchers))
-		for _, v := range batchVouchers {
-			vIDs = append(vIDs, v.ID)
-		}
-		_ = s.financeService.DeleteTransactionsBySourceIDs(ctx, tenantID, string(finance.TransactionSourceVoucherUsage), vIDs)
-	}
-
-	// 4. Delete from DB (Immediate)
-	return s.voucherRepo.DeleteVouchersByBatchID(ctx, tenantID, batchID)
+	s.cleanupDeletedBatchResources(ctx, tenantID, deleted)
+	return nil
 }
 
 func (s *VoucherService) DeleteBatch(ctx context.Context, tenantID uuid.UUID, createdAt time.Time) error {
-	// 1. Get vouchers in this batch using range query (direct from DB without 1000 limit)
-	batchVouchers, err := s.voucherRepo.GetVouchersByCreatedAtRange(ctx, tenantID, createdAt)
+	deleted, err := s.voucherRepo.DeleteBatchVouchersByCreatedAt(ctx, tenantID, createdAt)
 	if err != nil {
 		return err
 	}
-
-	if len(batchVouchers) == 0 {
-		// Fallback: Attempt DB delete directly in case list had 0 count but range deletion matches
-		return s.voucherRepo.DeleteVouchersByCreatedAt(ctx, tenantID, createdAt)
+	if len(deleted) == 0 {
+		return fmt.Errorf("batch not found or already deleted")
 	}
 
-	// 2. Cleanup MikroTik if needed (Backgrounding)
-	if len(batchVouchers) > 0 {
-		pkg, err := s.voucherRepo.GetPackageByID(ctx, batchVouchers[0].PackageID)
-		if err == nil && pkg.RateLimitMode == "radius_auth_only" {
-			s.asyncCleanupMikroTikBatch(batchVouchers, tenantID)
-		}
-	}
-
-	// 3. Cleanup finance transactions for these vouchers if any were recorded
-	if s.financeService != nil && len(batchVouchers) > 0 {
-		vIDs := make([]uuid.UUID, 0, len(batchVouchers))
-		for _, v := range batchVouchers {
-			vIDs = append(vIDs, v.ID)
-		}
-		_ = s.financeService.DeleteTransactionsBySourceIDs(ctx, tenantID, string(finance.TransactionSourceVoucherUsage), vIDs)
-	}
-
-	// 4. Delete from DB (Immediate Range Delete)
-	return s.voucherRepo.DeleteVouchersByCreatedAt(ctx, tenantID, createdAt)
+	s.cleanupDeletedBatchResources(ctx, tenantID, deleted)
+	return nil
 }
 
 func (s *VoucherService) GetVoucherByCode(ctx context.Context, tenantID uuid.UUID, code string) (*voucher.Voucher, error) {

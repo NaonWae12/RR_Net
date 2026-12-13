@@ -89,14 +89,16 @@ export default function VoucherPrintPage() {
   }, {} as Record<string, { vouchers: Voucher[], notes: string, timestamp: string, batchId?: string, routerId?: string }>);
 
   const sortedBatchKeys = Object.keys(batchGroups).sort((a, b) => {
-    return b.localeCompare(a); // Sort newest first
+    const timeA = batchGroups[a]?.timestamp ? new Date(batchGroups[a].timestamp).getTime() : 0;
+    const timeB = batchGroups[b]?.timestamp ? new Date(batchGroups[b].timestamp).getTime() : 0;
+    return timeB - timeA; // Sort newest first
   });
 
   useEffect(() => {
     loadData();
   }, []);
 
-  const loadData = async () => {
+  const loadData = async (forceSelectFirst = false) => {
     setLoading(true);
     try {
       const [vres, pkgs, owned] = await Promise.all([
@@ -151,9 +153,11 @@ export default function VoucherPrintPage() {
       }
 
       // Auto-select first batch group
-      if (safeVouchers.length > 0 && !selectedBatchKey) {
-        const firstBatchKey = safeVouchers[0].created_at || 'UNKNOWN_TIME';
+      if (safeVouchers.length > 0 && (forceSelectFirst || !selectedBatchKey)) {
+        const firstBatchKey = safeVouchers[0].batch_id || safeVouchers[0].created_at || 'UNKNOWN_TIME';
         setSelectedBatchKey(firstBatchKey);
+      } else if (safeVouchers.length === 0) {
+        setSelectedBatchKey("");
       }
     } catch (err: any) {
       showToast({ title: "Load failed", description: err?.message || "Error", variant: "error" });
@@ -173,7 +177,7 @@ export default function VoucherPrintPage() {
       await voucherService.deleteBatch(selectedBatchKey);
       showToast({ title: "Berhasil", description: "Batch voucher berhasil dihapus", variant: "success" });
       setSelectedBatchKey("");
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       showToast({ title: "Gagal menghapus", description: err?.message || "Error", variant: "error" });
       setLoading(false);
