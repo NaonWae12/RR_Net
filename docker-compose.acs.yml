@@ -1,8 +1,18 @@
-version: '3.8'
-
 # ==============================================================================
 # Standalone Docker Compose untuk ACS (GenieACS + MongoDB)
-# Terisolasi khusus untuk pengembangan dan pengujian TR-069
+# Mode: Shared ACS (Default untuk mayoritas tenant)
+#
+# Skema Alokasi Port Baku ERP_NET (Mencegah Bentrok dengan Hybrid/Dedicated):
+# - Shared ACS (Instance Default):
+#     * CWMP Standard: 7547 (-> 7547 container)  [port standar global TR-069]
+#     * CWMP Primary : 7548 (-> 7547 container)  [alternatif utama jika 7547 diblokir ISP]
+#     * CWMP Backup  : 7549 (-> 7547 container)  [cadangan failover jika 7548 bermasalah]
+#     * NBI (API)    : 127.0.0.1:7557            [khusus localhost untuk Backend Go]
+#     * FS           : 7567                      [file server firmware/XML]
+#     * UI           : 7558 (-> 3000 container)  [Web GUI Admin GenieACS]
+# - Dedicated ACS (Reserved untuk Upgrade Hybrid per Tenant Tier Enterprise):
+#     * Slot N (mulai 1): CWMP = 7600 + (N*10), NBI = 127.0.0.1:(7601 + N*10),
+#                         FS = 7602 + (N*10), UI = 7603 + (N*10)
 # ==============================================================================
 
 services:
@@ -15,7 +25,7 @@ services:
     networks:
       - genieacs-net
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: [ "CMD", "mongosh", "--eval", "db.adminCommand('ping')" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -25,14 +35,25 @@ services:
     container_name: genieacs
     restart: unless-stopped
     ports:
-      - "7547:7547"   # CWMP: Port yang dihubungi oleh ONT pelanggan (TR-069 Inform)
-      - "7557:7557"   # NBI: REST API untuk Backend Go ERP_NET
-      - "7567:7567"   # FS: File Server (Firmware / XML Config)
-      - "7558:3000"   # Web UI: Dipetakan ke 7558 agar tidak bentrok dengan Next.js (port 3000)
+      - "7547:7547"             # CWMP Standard TR-069 (untuk ISP yang tidak blokir 7547)
+      - "7548:7547"             # CWMP Primary Alternatif (anti-blokir ISP port 7547)
+      - "7549:7547"             # CWMP Backup / Failover port
+      - "127.0.0.1:7557:7557"   # NBI: REST API dikunci ke localhost untuk Backend Go ERP_NET
+      - "7567:7567"             # FS: File Server (Firmware / XML Config)
+      - "7558:3000"             # Web UI Admin GenieACS
     environment:
       - GENIEACS_MONGODB_CONNECTION_URL=mongodb://genieacs-mongodb:27017/genieacs
       - GENIEACS_UI_JWT_SECRET=${GENIEACS_UI_JWT_SECRET:-dev-acs-secret-key-32characterslong!!}
       - GENIEACS_EXT_DIR=/opt/genieacs/ext
+      # === Logging: CWMP access log untuk debug koneksi modem ===
+      - GENIEACS_CWMP_ACCESS_LOG_FILE=/var/log/genieacs/cwmp-access.log
+      - GENIEACS_NBI_ACCESS_LOG_FILE=/var/log/genieacs/nbi-access.log
+      - GENIEACS_FS_ACCESS_LOG_FILE=/var/log/genieacs/fs-access.log
+      - GENIEACS_UI_ACCESS_LOG_FILE=/var/log/genieacs/ui-access.log
+      - GENIEACS_DEBUG_FILE=/var/log/genieacs/debug.log
+      - GENIEACS_LOG_LEVEL=INFO
+    volumes:
+      - genieacs_logs:/var/log/genieacs
     depends_on:
       genieacs-mongodb:
         condition: service_healthy
@@ -41,6 +62,7 @@ services:
 
 volumes:
   genieacs_mongo_data:
+  genieacs_logs:
 
 networks:
   genieacs-net:

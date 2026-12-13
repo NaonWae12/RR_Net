@@ -9,8 +9,8 @@ const username = declare("DeviceID.ID", {value: 1}).value[0];
 // Password fixed for a given device because Math.random is seeded by DeviceID
 const password = Math.trunc(Math.random() * Number.MAX_SAFE_INTEGER).toString(36);
 
-// Refresh values daily
-const daily = Date.now(86400000);
+// Refresh values daily (bucket berdasarkan hari)
+const daily = Math.trunc(Date.now() / 86400000);
 
 // Unique inform offset per device for better load distribution
 const informTime = daily % 86400000;
