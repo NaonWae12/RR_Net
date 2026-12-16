@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Sync GenieACS Provisions and Presets from repo to GenieACS NBI API.
+NBI_URL="${GENIEACS_NBI_URL:-http://127.0.0.1:7557}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "Syncing GenieACS provisions & presets to ${NBI_URL}..."
+
+curl -fsS -X PUT -H "Content-Type: application/javascript" \
+  --data-binary "@${SCRIPT_DIR}/inform.js" \
+  "${NBI_URL}/provisions/inform"
+
+curl -fsS -X PUT -H "Content-Type: application/javascript" \
+  --data-binary "@${SCRIPT_DIR}/default.js" \
+  "${NBI_URL}/provisions/default"
+
+curl -fsS -X PUT -H "Content-Type: application/json" \
+  -d '{"weight":0,"channel":"default","events":{"0 BOOTSTRAP":true,"1 BOOT":true},"precondition":"true","configurations":[{"type":"provision","name":"inform"}]}' \
+  "${NBI_URL}/presets/inform"
+
+curl -fsS -X PUT -H "Content-Type: application/json" \
+  -d '{"weight":10,"channel":"telemetry","events":{"0 BOOTSTRAP":true,"1 BOOT":true,"2 PERIODIC":true},"precondition":"true","configurations":[{"type":"provision","name":"default"}]}' \
+  "${NBI_URL}/presets/default"
+
+echo "Done! Active provisions:"
+curl -fsS "${NBI_URL}/provisions" | head -c 500
+echo ""

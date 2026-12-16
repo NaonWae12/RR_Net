@@ -127,7 +127,7 @@ func (s *ACSService) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]gen
 			}
 
 			// Dynamic threshold with idle protection & inform interval awareness
-			isOnlineNow, effectiveInterval := s.calculateDeviceOnlineStatus(dev, reg.InformInterval)
+			isOnlineNow, _ := s.calculateDeviceOnlineStatus(dev, reg.InformInterval)
 
 			currentStatus := "offline"
 			if isOnlineNow {
@@ -180,7 +180,10 @@ func (s *ACSService) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]gen
 			dev.Status = reg.Status
 			dev.OnlineAt = reg.OnlineAt
 			dev.OfflineAt = reg.OfflineAt
-			dev.InformInterval = effectiveInterval
+			// Preserve the actual interval reported by the modem; fallback to DB value only if unavailable.
+			if dev.InformInterval <= 0 && reg.InformInterval > 0 {
+				dev.InformInterval = reg.InformInterval
+			}
 
 			// Accurate Uptime calculated by Backend
 			if dev.Status == "online" {
@@ -388,7 +391,7 @@ func (s *ACSService) GetDevice(ctx context.Context, tenantID uuid.UUID, deviceID
 		dev := s.normalizeDevice(raw)
 
 		// Dynamic threshold with idle protection & inform interval awareness
-		isOnlineNow, effectiveInterval := s.calculateDeviceOnlineStatus(dev, reg.InformInterval)
+		isOnlineNow, _ := s.calculateDeviceOnlineStatus(dev, reg.InformInterval)
 
 		currentStatus := "offline"
 		if isOnlineNow {
@@ -424,7 +427,9 @@ func (s *ACSService) GetDevice(ctx context.Context, tenantID uuid.UUID, deviceID
 		dev.Status = reg.Status
 		dev.OnlineAt = reg.OnlineAt
 		dev.OfflineAt = reg.OfflineAt
-		dev.InformInterval = effectiveInterval
+		if dev.InformInterval <= 0 && reg.InformInterval > 0 {
+			dev.InformInterval = reg.InformInterval
+		}
 
 		if dev.Status == "online" {
 			if reg.OnlineAt != nil {
@@ -881,7 +886,7 @@ func (s *ACSService) SetInformInterval(ctx context.Context, tenantID uuid.UUID, 
 	return sendErr
 }
 
-// Refresh triggers parameter refresh after verifying tenant ownership.
+// Refresh triggers targeted parameter refresh for telemetry, WAN, WiFi, and hosts.
 func (s *ACSService) Refresh(ctx context.Context, tenantID uuid.UUID, deviceID string) error {
 	var targetDevID = deviceID
 	if s.repo != nil && tenantID != uuid.Nil {
@@ -893,7 +898,35 @@ func (s *ACSService) Refresh(ctx context.Context, tenantID uuid.UUID, deviceID s
 			targetDevID = reg.DeviceID
 		}
 	}
-	err := s.client.RefreshDevice(ctx, targetDevID)
+
+	isTR181 := false
+	if rawDev, err := s.client.GetRawDevice(ctx, targetDevID); err == nil && rawDev != nil {
+		if pathExistsInTree(rawDev, "Device.ManagementServer") && !pathExistsInTree(rawDev, "InternetGatewayDevice.WANDevice") {
+			isTR181 = true
+		}
+	}
+
+	var subtrees []string
+	if isTR181 {
+		subtrees = []string{
+			"Device.DeviceInfo",
+			"Device.Optical",
+			"Device.WiFi",
+			"Device.Hosts",
+			"Device.ManagementServer",
+		}
+	} else {
+		// Targeted TR-098 subtrees avoid Huawei/ZTE full-root refreshObject timeouts.
+		subtrees = []string{
+			"InternetGatewayDevice.DeviceInfo",
+			"InternetGatewayDevice.WANDevice.1",
+			"InternetGatewayDevice.LANDevice.1.WLANConfiguration",
+			"InternetGatewayDevice.LANDevice.1.Hosts",
+			"InternetGatewayDevice.ManagementServer",
+		}
+	}
+
+	err := s.client.RefreshObjects(ctx, targetDevID, subtrees)
 	if err == nil && s.client != nil {
 		s.client.InvalidateCache()
 	}
@@ -1252,10 +1285,14 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.SupplyVoltage",
 		// Huawei
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.SupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverSupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverSupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Voltage",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.SupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverSupplyVoltage",
 		// Fiberhome / VSOL / CMCC
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverVoltage",

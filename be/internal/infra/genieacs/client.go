@@ -118,12 +118,12 @@ func NewClient(baseURL string) *Client {
 	return &Client{
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: 15 * time.Second,
 			Transport: &http.Transport{
-				MaxIdleConns:        20,
-				MaxConnsPerHost:     10,
-				IdleConnTimeout:     30 * time.Second,
-				ResponseHeaderTimeout: 8 * time.Second,
+				MaxIdleConns:          20,
+				MaxConnsPerHost:       10,
+				IdleConnTimeout:       30 * time.Second,
+				ResponseHeaderTimeout: 12 * time.Second,
 			},
 		},
 		cacheTTL: 10 * time.Second,
@@ -259,9 +259,26 @@ func (c *Client) Reboot(ctx context.Context, deviceID string) error {
 	return c.SendTask(ctx, deviceID, TaskRequest{Name: "reboot"}, true)
 }
 
-// RefreshDevice triggers parameter refresh from device.
+// RefreshDevice triggers parameter refresh from device for key telemetry subtrees.
 func (c *Client) RefreshDevice(ctx context.Context, deviceID string) error {
-	return c.SendTask(ctx, deviceID, TaskRequest{Name: "refreshObject", ObjectName: ""}, true)
+	return c.RefreshObjects(ctx, deviceID, []string{""})
+}
+
+// RefreshObjects queues targeted refreshObject tasks for specific TR-069 subtrees.
+// Only the final task attempts an immediate connection request to avoid piling up NAT timeouts.
+func (c *Client) RefreshObjects(ctx context.Context, deviceID string, objectNames []string) error {
+	if len(objectNames) == 0 {
+		objectNames = []string{""}
+	}
+	var firstErr error
+	for i, objName := range objectNames {
+		triggerConnReq := (i == len(objectNames)-1)
+		err := c.SendTask(ctx, deviceID, TaskRequest{Name: "refreshObject", ObjectName: objName}, triggerConnReq)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // SetWiFi updates SSID and WiFi Password (supports standard TR-098 and TR-181 paths).

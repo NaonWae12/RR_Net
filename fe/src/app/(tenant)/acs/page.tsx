@@ -102,6 +102,7 @@ export default function ACSPage() {
   // Inform Interval
   const [informInterval, setInformInterval] = useState<number>(300);
   const [informIntervalLoading, setInformIntervalLoading] = useState(false);
+  const [refreshingDevice, setRefreshingDevice] = useState(false);
 
   const [actionLoading, setActionLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -186,7 +187,8 @@ export default function ACSPage() {
 
   const handleOpenDetailModal = (dev: ONTDevice) => {
     setSelectedDevice(dev);
-    setInformInterval(dev.inform_interval || 300);
+    const activeInterval = dev.inform_interval || 300;
+    setInformInterval(activeInterval >= 30 ? activeInterval : 60);
     setActionMessage(null);
     setDetailModalOpen(true);
   };
@@ -282,11 +284,26 @@ export default function ACSPage() {
   };
 
   const handleRefreshDevice = async (id: string) => {
+    setRefreshingDevice(true);
+    setActionMessage(null);
     try {
       await acsService.refresh(id);
+      setActionMessage({
+        type: "success",
+        text: "Permintaan refresh parameter (optik, suhu, voltase, WiFi, WAN) masuk antrean ONT. Data akan terbarui setelah siklus Inform modem berikutnya.",
+      });
+      const updated = await acsService.getDevice(id).catch(() => null);
+      if (updated) {
+        setSelectedDevice(updated);
+      }
       fetchDevices();
-    } catch (err) {
-      console.error("Failed to refresh device:", err);
+    } catch (err: any) {
+      setActionMessage({
+        type: "error",
+        text: err.response?.data?.error || err.message || "Gagal mengirim perintah refresh TR-069",
+      });
+    } finally {
+      setRefreshingDevice(false);
     }
   };
 
@@ -1575,6 +1592,15 @@ export default function ACSPage() {
 
           {selectedDevice && (
             <div className="space-y-4 py-2 overflow-y-auto pr-1 flex-1">
+              {actionMessage && (
+                <div className={`p-3 rounded-lg text-xs border ${
+                  actionMessage.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-rose-50 border-rose-200 text-rose-800"
+                }`}>
+                  {actionMessage.text}
+                </div>
+              )}
               {/* Primary Identity Card */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between">
@@ -1633,11 +1659,12 @@ export default function ACSPage() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={refreshingDevice}
                       onClick={() => handleRefreshDevice(selectedDevice.id)}
                       className="h-6 px-2 text-[10px] text-slate-600 hover:text-slate-900 hover:bg-slate-200"
                     >
-                      <RotateCw className="w-3.5 h-3.5 mr-1" />
-                      Refresh TR-069
+                      <RotateCw className={`w-3.5 h-3.5 mr-1 ${refreshingDevice ? "animate-spin" : ""}`} />
+                      {refreshingDevice ? "Mengirim..." : "Refresh TR-069"}
                     </Button>
                   </div>
                 </div>
@@ -1868,6 +1895,9 @@ export default function ACSPage() {
                     onChange={(e) => setInformInterval(Number(e.target.value))}
                     className="flex-1 text-xs bg-white border border-indigo-200 rounded-md px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-400 font-mono"
                   >
+                    {![30, 60, 120, 300, 600, 900].includes(informInterval) && (
+                      <option value={informInterval}>{informInterval} detik (Custom)</option>
+                    )}
                     <option value={30}>30 detik (Ultra Cepat)</option>
                     <option value={60}>60 detik (1 menit - Disarankan)</option>
                     <option value={120}>120 detik (2 menit)</option>
