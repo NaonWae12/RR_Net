@@ -10,13 +10,16 @@ const refreshAt = now - 3600000; // Refresh at most once per hour (and always on
 declare("InternetGatewayDevice.DeviceInfo.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", {value: refreshAt});
 
-// Optical Power, Temperature, Voltage (Huawei, ZTE, FiberHome, VSOL) & WAN Connections
+// Optical Power, Temperature, Voltage (Huawei, ZTE, China Telecom GM220-S, FiberHome, VSOL) & WAN Connections
 declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.*", {path: refreshAt, value: refreshAt});
+declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
+declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
+declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_WANIndex", {value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_FH_PON.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.*", {path: refreshAt, value: refreshAt});
 

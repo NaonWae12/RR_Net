@@ -1125,19 +1125,21 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 	}
 
 	if len(dev.WANList) > 0 {
-		dev.WAN = &dev.WANList[0]
-		for i := range dev.WANList {
-			if strings.EqualFold(dev.WANList[i].ConnectionStatus, "Connected") {
-				dev.WAN = &dev.WANList[i]
+		dev.WAN = selectPrimaryWAN(dev.WANList)
+	}
+
+	// External IP priority: Primary WAN valid IP -> any WAN valid IP -> candidate tree -> _ip fallback
+	if dev.WAN != nil && isValidWANIP(dev.WAN.ExternalIP) {
+		dev.IPAddress = dev.WAN.ExternalIP
+	} else {
+		for _, w := range dev.WANList {
+			if isValidWANIP(w.ExternalIP) {
+				dev.IPAddress = w.ExternalIP
 				break
 			}
 		}
 	}
-
-	// External IP priority: Primary WAN IP -> candidate tree -> _ip fallback
-	if dev.WAN != nil && dev.WAN.ExternalIP != "" {
-		dev.IPAddress = dev.WAN.ExternalIP
-	} else {
+	if dev.IPAddress == "" {
 		var ipCandidates []string
 		for slot := 1; slot <= 4; slot++ {
 			ipCandidates = append(ipCandidates,
@@ -1157,14 +1159,23 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		}
 	}
 
-	// MAC Address priority: Primary WAN MAC -> candidate tree
-	if dev.WAN != nil && dev.WAN.MACAddress != "" {
+	// MAC Address priority: Primary WAN valid MAC -> any WAN valid MAC -> candidate tree (skip 00:00:00:00:00:00)
+	if dev.WAN != nil && isValidMAC(dev.WAN.MACAddress) {
 		dev.MACAddress = dev.WAN.MACAddress
 	} else {
+		for _, w := range dev.WANList {
+			if isValidMAC(w.MACAddress) {
+				dev.MACAddress = w.MACAddress
+				break
+			}
+		}
+	}
+	if dev.MACAddress == "" {
 		var macCandidates []string
 		for slot := 1; slot <= 4; slot++ {
 			macCandidates = append(macCandidates,
 				fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.1.MACAddress", slot),
+				fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.MACAddress", slot),
 				fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANIPConnection.1.MACAddress", slot),
 			)
 		}
@@ -1175,13 +1186,19 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 			"InternetGatewayDevice.DeviceInfo.X_ZTE_COM_BaseMAC",
 			"InternetGatewayDevice.DeviceInfo.X_HW_BaseMac",
 			"Device.Ethernet.Interface.1.MACAddress",
+			"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.BSSID",
 		)
-		dev.MACAddress = findStringInTree(raw, macCandidates)
+		for _, p := range macCandidates {
+			if val := findStringInTree(raw, []string{p}); isValidMAC(val) {
+				dev.MACAddress = val
+				break
+			}
+		}
 	}
 
 	// Optical Power (RX / TX in dBm)
-	// Paths ordered: ZTE F609/F660 -> ZTE F460/ELWR -> Huawei -> Fiberhome -> Device.* (TR-181)
-	rxStr := findStringInTree(raw, []string{
+	// Paths ordered: ZTE F609/F660 -> ZTE F460/ELWR -> Huawei -> China Telecom (X_CT-COM) -> Fiberhome -> Device.* (TR-181)
+	rxPath, rxStr := findFirstInTree(raw, []string{
 		// ZTE F609/F660 series
 		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.RXPower",
 		// ZTE F460 / ELWRP series (uses X_ZTE_COM_ prefix)
@@ -1193,27 +1210,18 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.RxPower",
 		"InternetGatewayDevice.WANDevice.1.X_HuaweiManagerServer.LoopInfo.ReceiveOpticalPower",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.RXPower",
+		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
 		// Fiberhome / VSOL
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.RXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.RXPower",
 		// TR-181 standard
 		"Device.Optical.Interface.1.RxPower",
 	})
-	if rxStr != "" {
-		if f, err := strconv.ParseFloat(rxStr, 64); err == nil {
-			// Some ONTs report raw int like -1950 meaning -19.50 dBm
-			// or raw like -19500 meaning -19.500 dBm (millidBm)
-			switch {
-			case math.Abs(f) > 10000:
-				f = f / 1000.0
-			case math.Abs(f) > 100:
-				f = f / 100.0
-			}
-			dev.RxPowerDBm = &f
-		}
-	}
+	dev.RxPowerDBm = parseOpticalPower(rxPath, rxStr)
 
-	txStr := findStringInTree(raw, []string{
+	txPath, txStr := findFirstInTree(raw, []string{
 		// ZTE F609/F660 series
 		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TXPower",
 		// ZTE F460 / ELWRP series
@@ -1224,26 +1232,19 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
 		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.TxPower",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TXPower",
+		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower",
 		// Fiberhome / VSOL
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TXPower",
 		// TR-181 standard
 		"Device.Optical.Interface.1.TxPower",
 	})
-	if txStr != "" {
-		if f, err := strconv.ParseFloat(txStr, 64); err == nil {
-			switch {
-			case math.Abs(f) > 10000:
-				f = f / 1000.0
-			case math.Abs(f) > 100:
-				f = f / 100.0
-			}
-			dev.TxPowerDBm = &f
-		}
-	}
+	dev.TxPowerDBm = parseOpticalPower(txPath, txStr)
 
 	// Optical Transceiver / Device Temperature (in °C)
-	tempStr := findStringInTree(raw, []string{
+	tempPath, tempStr := findFirstInTree(raw, []string{
 		// ZTE F609/F660/F460
 		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TransceiverTemperature",
 		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverTemperature",
@@ -1256,6 +1257,9 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
 		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Temperature",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverTemperature",
+		// China Telecom e8-C / GM220-S (SFF-8472 1/256 °C)
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature",
 		// Fiberhome / VSOL / CMCC
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverTemperature",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverTemperature",
@@ -1264,19 +1268,7 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"Device.Optical.Interface.1.TransceiverTemperature",
 		"Device.DeviceInfo.TemperatureStatus.TemperatureSensor.1.Value",
 	})
-	if tempStr != "" {
-		if f, err := strconv.ParseFloat(tempStr, 64); err == nil {
-			switch {
-			case math.Abs(f) > 1000:
-				f = f / 1000.0 // millidegrees (e.g. 45000 -> 45.0 °C)
-			case math.Abs(f) > 150:
-				f = f / 100.0 // 1/100 degrees (e.g. 4500 -> 45.0 °C)
-			}
-			if f >= -20 && f <= 125 {
-				dev.TemperatureCelsius = &f
-			}
-		}
-	}
+	dev.TemperatureCelsius = parseOpticalTemperature(tempPath, tempStr)
 
 	// Optical Transceiver Supply Voltage (in Volts)
 	voltStr := findStringInTree(raw, []string{
@@ -1294,6 +1286,13 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Voltage",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.SupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverSupplyVoltage",
+		// China Telecom e8-C / GM220-S (includes firmware typo 'SupplyVottage')
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverVoltage",
 		// Fiberhome / VSOL / CMCC
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverVoltage",
@@ -1526,6 +1525,12 @@ func getString(m map[string]interface{}, key string) string {
 // findStringInTree searches for the first non-empty value across multiple paths.
 // If a path exists but has no valid _value, it continues to the next path instead of aborting.
 func findStringInTree(m map[string]interface{}, paths []string) string {
+	_, val := findFirstInTree(m, paths)
+	return val
+}
+
+// findFirstInTree searches across paths and returns the matching path alongside its string value.
+func findFirstInTree(m map[string]interface{}, paths []string) (string, string) {
 	for _, p := range paths {
 		parts := strings.Split(p, ".")
 		var current interface{} = m
@@ -1550,7 +1555,7 @@ func findStringInTree(m map[string]interface{}, paths []string) string {
 				if v, ok := leafMap["_value"]; ok && v != nil {
 					strVal := strings.TrimSpace(fmt.Sprintf("%v", v))
 					if strVal != "" && strVal != "<nil>" {
-						return strVal
+						return p, strVal
 					}
 				}
 				// If leaf has metadata keys (_object, _writable) but no valid _value,
@@ -1559,11 +1564,105 @@ func findStringInTree(m map[string]interface{}, paths []string) string {
 			}
 			strVal := strings.TrimSpace(fmt.Sprintf("%v", current))
 			if strVal != "" && strVal != "<nil>" {
-				return strVal
+				return p, strVal
 			}
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func isValidWANIP(ip string) bool {
+	ip = strings.TrimSpace(ip)
+	return ip != "" && ip != "0.0.0.0" && ip != "::"
+}
+
+func isValidMAC(mac string) bool {
+	mac = strings.TrimSpace(mac)
+	return mac != "" && mac != "00:00:00:00:00:00" && mac != "00-00-00-00-00-00"
+}
+
+// selectPrimaryWAN picks the most representative WAN connection (preferring connected routed WANs with a valid IP).
+func selectPrimaryWAN(wanList []genieacs.WANConfig) *genieacs.WANConfig {
+	bestIdx := 0
+	bestScore := -1
+	for i, w := range wanList {
+		score := 0
+		if strings.EqualFold(w.ConnectionStatus, "Connected") {
+			score += 4
+		}
+		if !strings.EqualFold(w.Mode, "Bridge") {
+			score += 2
+		}
+		if isValidWANIP(w.ExternalIP) {
+			score += 8
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	return &wanList[bestIdx]
+}
+
+// parseOpticalPower converts raw vendor optical power values into dBm.
+// China Telecom (X_CT-COM_*) reports linear 0.1 uW units; others report dBm / 0.01 dBm / 0.001 dBm.
+func parseOpticalPower(path, rawVal string) *float64 {
+	if rawVal == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(rawVal, 64)
+	if err != nil {
+		return nil
+	}
+	if strings.Contains(path, "X_CT-COM_") {
+		if f > 0 {
+			dbm := 10.0 * math.Log10(f*0.0001)
+			return &dbm
+		}
+		if f == 0 {
+			return nil
+		}
+	}
+	switch {
+	case math.Abs(f) > 10000:
+		f = f / 1000.0
+	case math.Abs(f) > 100:
+		f = f / 100.0
+	}
+	return &f
+}
+
+// parseOpticalTemperature converts raw vendor transceiver temperature into Celsius.
+// China Telecom (X_CT-COM_*) uses SFF-8472 1/256 °C units (e.g. 12371 -> 48.32 °C).
+func parseOpticalTemperature(path, rawVal string) *float64 {
+	if rawVal == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(rawVal, 64)
+	if err != nil {
+		return nil
+	}
+	if strings.Contains(path, "X_CT-COM_") {
+		switch {
+		case f > 22000:
+			f = f / 1000.0
+		case f >= 5120:
+			f = f / 256.0
+		case math.Abs(f) > 150:
+			f = f / 100.0
+		}
+	} else {
+		switch {
+		case math.Abs(f) > 1000:
+			f = f / 1000.0
+		case math.Abs(f) > 150:
+			f = f / 100.0
+		}
+	}
+	if f >= -20 && f <= 125 {
+		return &f
+	}
+	return nil
 }
 
 // findIPInTree searches across candidates for a valid IP address.
