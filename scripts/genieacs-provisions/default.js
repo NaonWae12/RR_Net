@@ -20,6 +20,8 @@ declare("InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.*", {
 declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_WANIndex", {value: refreshAt});
+declare("InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
+declare("InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_FH_PON.*", {path: refreshAt, value: refreshAt});
 declare("InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.*", {path: refreshAt, value: refreshAt});
 

@@ -1033,96 +1033,8 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"Device.DeviceInfo.HardwareVersion",
 	})
 
-	// WAN Interfaces extraction across WANConnectionDevice 1..4 (both PPP and IP)
-	for slot := 1; slot <= 4; slot++ {
-		// 1. WAN PPP Connection (PPPoE / Bridged PPP)
-		pppPrefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.1", slot)
-		pppUsername := findStringInTree(raw, []string{
-			pppPrefix + ".Username",
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.Username", slot),
-		})
-		pppConnType := findStringInTree(raw, []string{
-			pppPrefix + ".ConnectionType",
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.ConnectionType", slot),
-		})
-		pppStatus := findStringInTree(raw, []string{
-			pppPrefix + ".ConnectionStatus",
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.ConnectionStatus", slot),
-		})
-		pppIP := findStringInTree(raw, []string{
-			pppPrefix + ".ExternalIPAddress",
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.ExternalIPAddress", slot),
-		})
-		pppGateway := findStringInTree(raw, []string{pppPrefix + ".DefaultGateway"})
-		pppDNS := findStringInTree(raw, []string{pppPrefix + ".DNSServers"})
-		pppMAC := findStringInTree(raw, []string{pppPrefix + ".MACAddress"})
-		pppName := findStringInTree(raw, []string{pppPrefix + ".Name"})
-		pppNATStr := findStringInTree(raw, []string{pppPrefix + ".NATEnable"})
-		pppServiceList := findStringInTree(raw, []string{pppPrefix + ".X_HW_ServiceList", pppPrefix + ".X_ZTE-COM_ServiceList"})
-
-		vlanStr := findStringInTree(raw, []string{
-			pppPrefix + ".X_HW_VLAN",
-			pppPrefix + ".X_ZTE-COM_VLAN",
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANEthernetInterfaceConfig.VLANIDMark", slot),
-		})
-		vlanID, _ := strconv.Atoi(vlanStr)
-
-		if pppUsername != "" || pppIP != "" || pppConnType != "" || pppName != "" {
-			wanMode := "PPPoE"
-			if strings.Contains(strings.ToUpper(pppConnType), "BRIDGE") {
-				wanMode = "Bridge"
-			}
-			wanCfg := genieacs.WANConfig{
-				Index:            slot,
-				Name:             pppName,
-				Mode:             wanMode,
-				Username:         pppUsername,
-				VLANID:           vlanID,
-				ConnectionStatus: pppStatus,
-				ExternalIP:       pppIP,
-				DefaultGateway:   pppGateway,
-				DNSServers:       pppDNS,
-				MACAddress:       pppMAC,
-				NATEnabled:       (pppNATStr == "1" || strings.EqualFold(pppNATStr, "true")),
-				ServiceList:      pppServiceList,
-				AddressingType:   "PPPoE",
-			}
-			dev.WANList = append(dev.WANList, wanCfg)
-		}
-
-		// 2. WAN IP Connection (DHCP / Static / IP_Bridged)
-		ipPrefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANIPConnection.1", slot)
-		ipConnType := findStringInTree(raw, []string{ipPrefix + ".ConnectionType"})
-		ipAddrType := findStringInTree(raw, []string{ipPrefix + ".AddressingType"})
-		ipStatus := findStringInTree(raw, []string{ipPrefix + ".ConnectionStatus"})
-		ipExtIP := findStringInTree(raw, []string{ipPrefix + ".ExternalIPAddress"})
-		ipGateway := findStringInTree(raw, []string{ipPrefix + ".DefaultGateway"})
-		ipDNS := findStringInTree(raw, []string{ipPrefix + ".DNSServers"})
-		ipMAC := findStringInTree(raw, []string{ipPrefix + ".MACAddress"})
-		ipName := findStringInTree(raw, []string{ipPrefix + ".Name"})
-		ipNATStr := findStringInTree(raw, []string{ipPrefix + ".NATEnable"})
-
-		if ipExtIP != "" || ipConnType != "" || ipAddrType != "" {
-			wanMode := "IPoE"
-			if strings.Contains(strings.ToUpper(ipConnType), "BRIDGE") {
-				wanMode = "Bridge"
-			}
-			wanCfg := genieacs.WANConfig{
-				Index:            slot + 10,
-				Name:             ipName,
-				Mode:             wanMode,
-				VLANID:           vlanID,
-				ConnectionStatus: ipStatus,
-				ExternalIP:       ipExtIP,
-				DefaultGateway:   ipGateway,
-				DNSServers:       ipDNS,
-				MACAddress:       ipMAC,
-				NATEnabled:       (ipNATStr == "1" || strings.EqualFold(ipNATStr, "true")),
-				AddressingType:   ipAddrType,
-			}
-			dev.WANList = append(dev.WANList, wanCfg)
-		}
-	}
+	// WAN Interfaces extraction across WANConnectionDevice 1..4 and connection instances 1..4 (PPP & IP)
+	dev.WANList = extractWANConfigs(raw)
 
 	if len(dev.WANList) > 0 {
 		dev.WAN = selectPrimaryWAN(dev.WANList)
@@ -1213,6 +1125,9 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
+		// China Mobile CMCC / H1s-3 CMDC (0.1 uW linear scale)
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
 		// Fiberhome / VSOL
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.RXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.RXPower",
@@ -1235,6 +1150,9 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower",
+		// China Mobile CMCC / H1s-3 CMDC (0.1 uW linear scale)
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower",
 		// Fiberhome / VSOL
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TXPower",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TXPower",
@@ -1260,6 +1178,9 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		// China Telecom e8-C / GM220-S (SFF-8472 1/256 °C)
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature",
+		// China Mobile CMCC / H1s-3 CMDC (SFF-8472 1/256 °C)
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature",
 		// Fiberhome / VSOL / CMCC
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverTemperature",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverTemperature",
@@ -1293,6 +1214,13 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVottage",
 		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverVoltage",
+		// China Mobile CMCC / H1s-3 CMDC (includes firmware typo 'SupplyVottage')
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverVoltage",
 		// Fiberhome / VSOL / CMCC
 		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverVoltage",
 		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverVoltage",
@@ -1581,6 +1509,120 @@ func isValidMAC(mac string) bool {
 	return mac != "" && mac != "00:00:00:00:00:00" && mac != "00-00-00-00-00-00"
 }
 
+// extractWANConfigs collects WANPPPConnection and WANIPConnection instances across WANConnectionDevice 1..4.
+func extractWANConfigs(raw map[string]interface{}) []genieacs.WANConfig {
+	var list []genieacs.WANConfig
+	for slot := 1; slot <= 4; slot++ {
+		slotVLAN := findStringInTree(raw, []string{
+			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANEthernetInterfaceConfig.VLANIDMark", slot),
+		})
+
+		// 1. WAN PPP Connections (PPPoE / Bridged PPP) across instances 1..4
+		for inst := 1; inst <= 4; inst++ {
+			prefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.%d", slot, inst)
+			username := findStringInTree(raw, []string{prefix + ".Username"})
+			connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
+			status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
+			extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
+			name := findStringInTree(raw, []string{prefix + ".Name"})
+
+			if username == "" && extIP == "" && connType == "" && name == "" {
+				continue
+			}
+
+			wanMode := "PPPoE"
+			if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
+				wanMode = "Bridge"
+			}
+			natStr := findStringInTree(raw, []string{prefix + ".NATEnable", prefix + ".NATEnabled"})
+			serviceList := findStringInTree(raw, []string{
+				prefix + ".X_HW_ServiceList",
+				prefix + ".X_ZTE-COM_ServiceList",
+				prefix + ".X_CMCC_ServiceList",
+				prefix + ".X_CT-COM_ServiceList",
+			})
+			vlanStr := findStringInTree(raw, []string{
+				prefix + ".X_HW_VLAN",
+				prefix + ".X_ZTE-COM_VLAN",
+				prefix + ".X_CMCC_VLANIDMark",
+				prefix + ".X_CT-COM_VLANIDMark",
+			})
+			if vlanStr == "" {
+				vlanStr = slotVLAN
+			}
+			vlanID, _ := strconv.Atoi(vlanStr)
+
+			list = append(list, genieacs.WANConfig{
+				Index:            len(list) + 1,
+				Name:             name,
+				Mode:             wanMode,
+				Username:         username,
+				VLANID:           vlanID,
+				ConnectionStatus: status,
+				ExternalIP:       extIP,
+				DefaultGateway:   findStringInTree(raw, []string{prefix + ".DefaultGateway"}),
+				DNSServers:       findStringInTree(raw, []string{prefix + ".DNSServers"}),
+				MACAddress:       findStringInTree(raw, []string{prefix + ".MACAddress"}),
+				NATEnabled:       (natStr == "1" || strings.EqualFold(natStr, "true")),
+				ServiceList:      serviceList,
+				AddressingType:   "PPPoE",
+			})
+		}
+
+		// 2. WAN IP Connections (DHCP / Static / IP_Bridged) across instances 1..4
+		for inst := 1; inst <= 4; inst++ {
+			prefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANIPConnection.%d", slot, inst)
+			connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
+			addrType := findStringInTree(raw, []string{prefix + ".AddressingType"})
+			status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
+			extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
+			name := findStringInTree(raw, []string{prefix + ".Name"})
+
+			if extIP == "" && connType == "" && addrType == "" && name == "" {
+				continue
+			}
+
+			wanMode := "IPoE"
+			if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
+				wanMode = "Bridge"
+			}
+			natStr := findStringInTree(raw, []string{prefix + ".NATEnable", prefix + ".NATEnabled"})
+			serviceList := findStringInTree(raw, []string{
+				prefix + ".X_HW_ServiceList",
+				prefix + ".X_ZTE-COM_ServiceList",
+				prefix + ".X_CMCC_ServiceList",
+				prefix + ".X_CT-COM_ServiceList",
+			})
+			vlanStr := findStringInTree(raw, []string{
+				prefix + ".X_HW_VLAN",
+				prefix + ".X_ZTE-COM_VLAN",
+				prefix + ".X_CMCC_VLANIDMark",
+				prefix + ".X_CT-COM_VLANIDMark",
+			})
+			if vlanStr == "" {
+				vlanStr = slotVLAN
+			}
+			vlanID, _ := strconv.Atoi(vlanStr)
+
+			list = append(list, genieacs.WANConfig{
+				Index:            len(list) + 1,
+				Name:             name,
+				Mode:             wanMode,
+				VLANID:           vlanID,
+				ConnectionStatus: status,
+				ExternalIP:       extIP,
+				DefaultGateway:   findStringInTree(raw, []string{prefix + ".DefaultGateway"}),
+				DNSServers:       findStringInTree(raw, []string{prefix + ".DNSServers"}),
+				MACAddress:       findStringInTree(raw, []string{prefix + ".MACAddress"}),
+				NATEnabled:       (natStr == "1" || strings.EqualFold(natStr, "true")),
+				ServiceList:      serviceList,
+				AddressingType:   addrType,
+			})
+		}
+	}
+	return list
+}
+
 // selectPrimaryWAN picks the most representative WAN connection (preferring connected routed WANs with a valid IP).
 func selectPrimaryWAN(wanList []genieacs.WANConfig) *genieacs.WANConfig {
 	bestIdx := 0
@@ -1605,7 +1647,7 @@ func selectPrimaryWAN(wanList []genieacs.WANConfig) *genieacs.WANConfig {
 }
 
 // parseOpticalPower converts raw vendor optical power values into dBm.
-// China Telecom (X_CT-COM_*) reports linear 0.1 uW units; others report dBm / 0.01 dBm / 0.001 dBm.
+// China Telecom (X_CT-COM_*) and CMCC interface configs report linear 0.1 uW units; others report dBm / 0.01 dBm / 0.001 dBm.
 func parseOpticalPower(path, rawVal string) *float64 {
 	if rawVal == "" {
 		return nil
@@ -1614,7 +1656,7 @@ func parseOpticalPower(path, rawVal string) *float64 {
 	if err != nil {
 		return nil
 	}
-	if strings.Contains(path, "X_CT-COM_") {
+	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") {
 		if f > 0 {
 			dbm := 10.0 * math.Log10(f*0.0001)
 			return &dbm
@@ -1633,7 +1675,7 @@ func parseOpticalPower(path, rawVal string) *float64 {
 }
 
 // parseOpticalTemperature converts raw vendor transceiver temperature into Celsius.
-// China Telecom (X_CT-COM_*) uses SFF-8472 1/256 °C units (e.g. 12371 -> 48.32 °C).
+// China Telecom (X_CT-COM_*) and CMCC interface configs use SFF-8472 1/256 °C units.
 func parseOpticalTemperature(path, rawVal string) *float64 {
 	if rawVal == "" {
 		return nil
@@ -1642,7 +1684,7 @@ func parseOpticalTemperature(path, rawVal string) *float64 {
 	if err != nil {
 		return nil
 	}
-	if strings.Contains(path, "X_CT-COM_") {
+	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") {
 		switch {
 		case f > 22000:
 			f = f / 1000.0
