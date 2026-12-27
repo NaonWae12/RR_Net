@@ -354,4 +354,36 @@ func TestNormalizeDevice_TelemetryStatusStates(t *testing.T) {
 	if offlineDev.TelemetryStatus != "offline_unsynced" {
 		t.Fatalf("expected TelemetryStatus offline_unsynced, got %q", offlineDev.TelemetryStatus)
 	}
+
+	// 4. Online device past 120s sync grace window without optical data -> settles to unsupported (anti-loop)
+	threeMinsAgo := time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano)
+	timedOutRaw := map[string]interface{}{
+		"_id":         "112233-OLD-TIMEOUT01",
+		"_lastInform": now,
+		"_registered": threeMinsAgo,
+		"DeviceID": map[string]interface{}{
+			"SerialNumber": map[string]interface{}{"_value": "TIMEOUT01"},
+		},
+	}
+	timedOutDev := svc.normalizeDevice(timedOutRaw)
+	if timedOutDev.TelemetryStatus != "unsupported" {
+		t.Fatalf("expected timed-out device to settle to unsupported (no syncing loop), got %q", timedOutDev.TelemetryStatus)
+	}
+
+	// 5. Online bridge ONT with RXPower but no WiFi past 120s grace window -> settles to ready (anti-loop)
+	bridgeTimedOutRaw := map[string]interface{}{
+		"_id":         "112233-BRIDGE-01",
+		"_lastInform": now,
+		"_registered": threeMinsAgo,
+		"DeviceID": map[string]interface{}{
+			"SerialNumber": map[string]interface{}{"_value": "BRIDGE01"},
+		},
+		"VirtualParameters": map[string]interface{}{
+			"RXPower": map[string]interface{}{"_value": "-19.50"},
+		},
+	}
+	bridgeDev := svc.normalizeDevice(bridgeTimedOutRaw)
+	if bridgeDev.TelemetryStatus != "ready" {
+		t.Fatalf("expected WiFi-less bridge ONT past grace window to settle to ready, got %q", bridgeDev.TelemetryStatus)
+	}
 }

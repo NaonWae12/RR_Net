@@ -2063,6 +2063,20 @@ func hasScannedOpticalTree(raw map[string]interface{}) bool {
 	return nonConnChildren >= 2
 }
 
+const telemetrySyncGraceWindow = 120 * time.Second
+
+func resolveTelemetrySyncStart(raw map[string]interface{}, dev genieacs.DeviceSummary) time.Time {
+	if dev.OnlineAt != nil && !dev.OnlineAt.IsZero() {
+		return *dev.OnlineAt
+	}
+	if regStr := getString(raw, "_registered"); regStr != "" {
+		if t, err := time.Parse(time.RFC3339Nano, regStr); err == nil {
+			return t
+		}
+	}
+	return dev.LastInform
+}
+
 func computeTelemetryStatus(raw map[string]interface{}, dev genieacs.DeviceSummary) (string, string) {
 	hasOptical := dev.RxPowerDBm != nil || dev.TxPowerDBm != nil
 	hasWiFiOrWAN := dev.SSID != "" || len(dev.SSIDList) > 0 || len(dev.WANList) > 0
@@ -2079,15 +2093,18 @@ func computeTelemetryStatus(raw map[string]interface{}, dev genieacs.DeviceSumma
 		return "ready", ""
 	}
 
+	syncStart := resolveTelemetrySyncStart(raw, dev)
+	withinSyncWindow := !syncStart.IsZero() && time.Since(syncStart) <= telemetrySyncGraceWindow
+
 	if hasOptical {
-		if dev.SSID == "" && len(dev.SSIDList) == 0 && !hasWiFiTree {
+		if dev.SSID == "" && len(dev.SSIDList) == 0 && !hasWiFiTree && withinSyncWindow {
 			return "syncing", "Redaman optik terbaca, menunggu sinkronisasi data WiFi/SSID dari ACS..."
 		}
 		return "ready", ""
 	}
 
-	if hasScannedOpticalTree(raw) {
-		return "unsupported", "Modem tidak mengekspos parameter redaman optik via TR-069"
+	if hasScannedOpticalTree(raw) || !withinSyncWindow {
+		return "unsupported", "Parameter optik tidak terbaca / tidak diekspos modem via TR-069"
 	}
 	return "syncing", "Modem online, menunggu ACS mengambil parameter optik & WiFi..."
 }

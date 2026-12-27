@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { acsService } from "@/lib/api/acsService";
 import { ONTDevice, SetWiFiPayload, SetWANPayload, WANConfig } from "@/lib/api/types";
 import { 
@@ -107,19 +107,42 @@ export default function ACSPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
+  const syncPollCountRef = useRef(0);
+
   useEffect(() => {
     fetchDevices();
   }, []);
 
-  const fetchDevices = async () => {
-    setLoading(true);
+  const hasSyncingDevices = devices.some((d) => d.telemetry_status === "syncing");
+
+  useEffect(() => {
+    if (!hasSyncingDevices || syncPollCountRef.current >= 20) return;
+    const timer = setTimeout(() => {
+      syncPollCountRef.current += 1;
+      fetchDevices(true);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [hasSyncingDevices, devices]);
+
+  const fetchDevices = async (silent = false) => {
+    if (!silent) {
+      syncPollCountRef.current = 0;
+      setLoading(true);
+    }
     try {
       const res = await acsService.listDevices();
-      setDevices(res.data || []);
+      const list = res.data || [];
+      setDevices(list);
+      setSelectedDevice((prev) => {
+        if (!prev) return prev;
+        return list.find((d) => d.id === prev.id) || prev;
+      });
     } catch (err: any) {
       console.error("Failed to load ACS devices:", err);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -191,6 +214,14 @@ export default function ACSPage() {
     setInformInterval(activeInterval >= 30 ? activeInterval : 60);
     setActionMessage(null);
     setDetailModalOpen(true);
+    acsService
+      .getDevice(dev.id)
+      .then((fresh) => {
+        if (fresh) {
+          setSelectedDevice(fresh);
+        }
+      })
+      .catch(() => null);
   };
 
   const handleOpenRegisterModal = () => {
@@ -457,11 +488,11 @@ export default function ACSPage() {
         return (
           <Badge
             variant="outline"
-            title={dev.telemetry_note || "Modem tidak mengekspos parameter redaman optik via TR-069"}
-            className="bg-amber-50/70 text-amber-700 border-amber-200 font-medium text-[11px] gap-1"
+            title={dev.telemetry_note || "Parameter optik tidak terbaca / tidak diekspos modem via TR-069"}
+            className="text-slate-500 border-slate-200 font-mono text-xs gap-1"
           >
-            <Info className="w-3 h-3" />
-            Tidak Didukung
+            <Info className="w-3 h-3 text-amber-500" />
+            N/A
           </Badge>
         );
       }
@@ -535,7 +566,7 @@ export default function ACSPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={fetchDevices}
+            onClick={() => fetchDevices()}
             disabled={loading}
             className="border-slate-300 bg-white hover:bg-slate-50 text-slate-700 gap-2 shadow-sm"
           >
@@ -1792,7 +1823,13 @@ export default function ACSPage() {
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-600 block text-[11px] font-medium">Optical TX Power</span>
                   <span className="font-mono text-slate-900 font-semibold text-xs block mt-1">
-                    {selectedDevice.tx_power_dbm != null ? `${selectedDevice.tx_power_dbm.toFixed(2)} dBm` : <span className="text-slate-400">N/A</span>}
+                    {selectedDevice.tx_power_dbm != null ? (
+                      `${selectedDevice.tx_power_dbm.toFixed(2)} dBm`
+                    ) : selectedDevice.telemetry_status === "syncing" ? (
+                      <span className="text-blue-600 font-normal animate-pulse">Syncing...</span>
+                    ) : (
+                      <span className="text-slate-400">N/A</span>
+                    )}
                   </span>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
@@ -1805,6 +1842,8 @@ export default function ACSPage() {
                       <span className={selectedDevice.temperature_celsius > 70 ? "text-rose-600 font-bold" : selectedDevice.temperature_celsius > 55 ? "text-amber-600 font-semibold" : "text-emerald-700 font-semibold"}>
                         {selectedDevice.temperature_celsius.toFixed(1)} °C
                       </span>
+                    ) : selectedDevice.telemetry_status === "syncing" ? (
+                      <span className="text-blue-600 font-normal animate-pulse">Syncing...</span>
                     ) : (
                       <span className="text-slate-400">N/A</span>
                     )}
@@ -1820,6 +1859,8 @@ export default function ACSPage() {
                       <span className="text-slate-900 font-semibold">
                         {selectedDevice.voltage_volts.toFixed(2)} V
                       </span>
+                    ) : selectedDevice.telemetry_status === "syncing" ? (
+                      <span className="text-blue-600 font-normal animate-pulse">Syncing...</span>
                     ) : (
                       <span className="text-slate-400">N/A</span>
                     )}
