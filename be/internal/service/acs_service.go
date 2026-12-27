@@ -1529,7 +1529,8 @@ func selectPrimaryWAN(wanList []genieacs.WANConfig) *genieacs.WANConfig {
 }
 
 // parseOpticalPower converts raw vendor optical power values into dBm.
-// China Telecom (X_CT-COM_*) and CMCC interface configs report linear 0.1 uW units; others report dBm / 0.01 dBm / 0.001 dBm.
+// China Telecom (X_CT-COM_*), China Unicom (X_CU_*), and CMCC interface configs report linear 0.1 uW units;
+// others report dBm / 0.01 dBm / 0.001 dBm.
 func parseOpticalPower(path, rawVal string) *float64 {
 	if rawVal == "" {
 		return nil
@@ -1538,7 +1539,7 @@ func parseOpticalPower(path, rawVal string) *float64 {
 	if err != nil {
 		return nil
 	}
-	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") {
+	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") || strings.Contains(path, "X_CU_") {
 		if f > 0 {
 			dbm := 10.0 * math.Log10(f*0.0001)
 			return &dbm
@@ -1557,7 +1558,7 @@ func parseOpticalPower(path, rawVal string) *float64 {
 }
 
 // parseOpticalTemperature converts raw vendor transceiver temperature into Celsius.
-// China Telecom (X_CT-COM_*) and CMCC interface configs use SFF-8472 1/256 °C units.
+// China Telecom (X_CT-COM_*), China Unicom (X_CU_*), and CMCC interface configs use SFF-8472 1/256 °C units.
 func parseOpticalTemperature(path, rawVal string) *float64 {
 	if rawVal == "" {
 		return nil
@@ -1566,7 +1567,7 @@ func parseOpticalTemperature(path, rawVal string) *float64 {
 	if err != nil {
 		return nil
 	}
-	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") {
+	if strings.Contains(path, "X_CT-COM_") || strings.Contains(path, "X_CMCC_EponInterfaceConfig") || strings.Contains(path, "X_CMCC_GponInterfaceConfig") || strings.Contains(path, "X_CU_") {
 		switch {
 		case f > 22000:
 			f = f / 1000.0
@@ -1839,7 +1840,7 @@ func extractOpticalVoltage(raw map[string]interface{}) *float64 {
 		return v
 	}
 	return scanOpticalMetricInTree(raw, []string{"InternetGatewayDevice.WANDevice", "Device.Optical"}, func(_, key, val string) *float64 {
-		if !matchesOpticalKey(key, []string{"supplyvoltage", "supplyvottage", "transceivervoltage", "transceiversupplyvoltage", "opticvoltage", "voltage"}) {
+		if !matchesOpticalKey(key, []string{"supplyvoltage", "supplyvottage", "transceivervoltage", "transceiversupplyvoltage", "opticvoltage", "voltage", "vcc", "transceivervcc", "opticvcc", "ponvcc"}) {
 			return nil
 		}
 		return parseOpticalVoltage(val)
@@ -2036,33 +2037,6 @@ func collectNumericIndices(raw map[string]interface{}, paths []string) []int {
 	return merged
 }
 
-func hasScannedOpticalTree(raw map[string]interface{}) bool {
-	if raw == nil {
-		return false
-	}
-	if getSubMap(raw, "Device.Optical.Interface") != nil {
-		return true
-	}
-	wan1 := getSubMap(raw, "InternetGatewayDevice.WANDevice.1")
-	if wan1 == nil {
-		return false
-	}
-	nonConnChildren := 0
-	for k := range wan1 {
-		if strings.HasPrefix(k, "_") || k == "WANConnectionDevice" {
-			continue
-		}
-		nonConnChildren++
-		upper := strings.ToUpper(k)
-		if strings.Contains(upper, "PON") || strings.Contains(upper, "OPTIC") ||
-			strings.Contains(upper, "EPON") || strings.Contains(upper, "GPON") ||
-			strings.HasPrefix(upper, "X_") {
-			return true
-		}
-	}
-	return nonConnChildren >= 2
-}
-
 const telemetrySyncGraceWindow = 120 * time.Second
 
 func resolveTelemetrySyncStart(raw map[string]interface{}, dev genieacs.DeviceSummary) time.Time {
@@ -2103,7 +2077,9 @@ func computeTelemetryStatus(raw map[string]interface{}, dev genieacs.DeviceSumma
 		return "ready", ""
 	}
 
-	if hasScannedOpticalTree(raw) || !withinSyncWindow {
+	// Stay in "syncing" throughout the initial grace window so shallow nodes (like X_CU_WANEPONInterfaceConfig)
+	// don't flip prematurely to "unsupported" before nested OpticalTransceiver.* parameters arrive.
+	if !withinSyncWindow {
 		return "unsupported", "Parameter optik tidak terbaca / tidak diekspos modem via TR-069"
 	}
 	return "syncing", "Modem online, menunggu ACS mengambil parameter optik & WiFi..."

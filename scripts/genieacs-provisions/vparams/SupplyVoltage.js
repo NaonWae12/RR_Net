@@ -9,13 +9,16 @@ function toVolts(raw) {
 }
 
 let out = "";
-const leaves = declare("InternetGatewayDevice.WANDevice.*.*.*", {value: 1});
-for (const p of leaves) {
-  if (!p.value || p.value[0] === undefined || p.value[0] === "") continue;
-  const leaf = p.path.split(".").pop().toLowerCase();
-  if (leaf === "supplyvoltage" || leaf === "supplyvottage" || leaf === "transceiversupplyvoltage" || leaf === "transceivervoltage" || leaf === "voltage") {
-    out = toVolts(p.value[0]);
-    if (out !== "") break;
+for (const pattern of ["InternetGatewayDevice.WANDevice.*.*.*", "InternetGatewayDevice.WANDevice.*.*.*.*"]) {
+  if (out !== "") break;
+  const leaves = declare(pattern, {value: 1});
+  for (const p of leaves) {
+    if (!p.value || p.value[0] === undefined || p.value[0] === "") continue;
+    const leaf = p.path.split(".").pop().toLowerCase();
+    if (leaf === "supplyvoltage" || leaf === "supplyvottage" || leaf === "transceiversupplyvoltage" || leaf === "transceivervoltage" || leaf === "voltage" || leaf === "vcc" || leaf === "transceivervcc" || leaf === "opticvcc") {
+      out = toVolts(p.value[0]);
+      if (out !== "") break;
+    }
   }
 }
 

@@ -321,26 +321,26 @@ func TestNormalizeDevice_TelemetryStatusStates(t *testing.T) {
 		t.Fatalf("expected TelemetryStatus syncing, got %q", syncingDev.TelemetryStatus)
 	}
 
-	// 2. Online device where optical subtree was fetched but optical metrics are unsupported/absent
-	unsupportedRaw := map[string]interface{}{
-		"_id":         "112233-ROUT-UNSUP01",
+	// 2. Freshly online device where only shallow X_* parent node arrived so far -> stays syncing within 120s window
+	shallowRaw := map[string]interface{}{
+		"_id":         "112233-ROUT-SHALLOW01",
 		"_lastInform": now,
 		"DeviceID": map[string]interface{}{
-			"SerialNumber": map[string]interface{}{"_value": "UNSUP01"},
+			"SerialNumber": map[string]interface{}{"_value": "SHALLOW01"},
 		},
 		"InternetGatewayDevice": map[string]interface{}{
 			"WANDevice": map[string]interface{}{
 				"1": map[string]interface{}{
-					"X_VENDOR_PON": map[string]interface{}{
+					"X_CU_WANEPONInterfaceConfig": map[string]interface{}{
 						"Status": map[string]interface{}{"_value": "Up"},
 					},
 				},
 			},
 		},
 	}
-	unsupDev := svc.normalizeDevice(unsupportedRaw)
-	if unsupDev.TelemetryStatus != "unsupported" {
-		t.Fatalf("expected TelemetryStatus unsupported, got %q", unsupDev.TelemetryStatus)
+	shallowDev := svc.normalizeDevice(shallowRaw)
+	if shallowDev.TelemetryStatus != "syncing" {
+		t.Fatalf("expected shallow optical node within 120s grace window to stay syncing, got %q", shallowDev.TelemetryStatus)
 	}
 
 	// 3. Offline device before initial sync -> offline_unsynced
@@ -385,5 +385,64 @@ func TestNormalizeDevice_TelemetryStatusStates(t *testing.T) {
 	bridgeDev := svc.normalizeDevice(bridgeTimedOutRaw)
 	if bridgeDev.TelemetryStatus != "ready" {
 		t.Fatalf("expected WiFi-less bridge ONT past grace window to settle to ready, got %q", bridgeDev.TelemetryStatus)
+	}
+}
+
+func TestNormalizeDevice_F460V9_ChinaUnicom(t *testing.T) {
+	svc := &ACSService{}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	raw := map[string]interface{}{
+		"_id":         "DC7137-F460%20V9%2E0-ZTEEPA3N3E18242",
+		"_lastInform": now,
+		"DeviceID": map[string]interface{}{
+			"SerialNumber": map[string]interface{}{"_value": "ZTEEPA3N3E18242"},
+			"ProductClass": map[string]interface{}{"_value": "F460 V9.0"},
+			"Manufacturer": map[string]interface{}{"_value": "ZTE"},
+			"OUI":          map[string]interface{}{"_value": "DC7137"},
+		},
+		"InternetGatewayDevice": map[string]interface{}{
+			"WANDevice": map[string]interface{}{
+				"1": map[string]interface{}{
+					"X_CU_WANEPONInterfaceConfig": map[string]interface{}{
+						"Status": map[string]interface{}{"_value": "Up"},
+						"OpticalTransceiver": map[string]interface{}{
+							"RXPower":     map[string]interface{}{"_value": 6075},
+							"TXPower":     map[string]interface{}{"_value": 15301},
+							"Temperature": map[string]interface{}{"_value": 10681},
+							"Vcc":         map[string]interface{}{"_value": 32600},
+						},
+					},
+				},
+			},
+			"LANDevice": map[string]interface{}{
+				"1": map[string]interface{}{
+					"WLANConfiguration": map[string]interface{}{
+						"1": map[string]interface{}{
+							"SSID":   map[string]interface{}{"_value": "CU_F460V9"},
+							"Enable": map[string]interface{}{"_value": "1"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	dev := svc.normalizeDevice(raw)
+
+	if dev.RxPowerDBm == nil || math.Abs(*dev.RxPowerDBm-(-2.16)) > 0.05 {
+		t.Fatalf("expected RxPowerDBm around -2.16, got %v", dev.RxPowerDBm)
+	}
+	if dev.TxPowerDBm == nil || math.Abs(*dev.TxPowerDBm-1.85) > 0.05 {
+		t.Fatalf("expected TxPowerDBm around 1.85, got %v", dev.TxPowerDBm)
+	}
+	if dev.TemperatureCelsius == nil || math.Abs(*dev.TemperatureCelsius-41.72) > 0.05 {
+		t.Fatalf("expected TemperatureCelsius around 41.72, got %v", dev.TemperatureCelsius)
+	}
+	if dev.VoltageVolts == nil || math.Abs(*dev.VoltageVolts-3.26) > 0.01 {
+		t.Fatalf("expected VoltageVolts around 3.26, got %v", dev.VoltageVolts)
+	}
+	if dev.TelemetryStatus != "ready" {
+		t.Fatalf("expected TelemetryStatus ready, got %q", dev.TelemetryStatus)
 	}
 }

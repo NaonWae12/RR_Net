@@ -13,9 +13,21 @@ if (hasIGD) {
   declare("InternetGatewayDevice.DeviceInfo.*", {path: refreshAt, value: refreshAt});
   declare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", {value: refreshAt});
 
-  // Discover all vendor optical nodes under WANDevice.1 (X_HW_*, X_ZTE*, X_CT-COM_*, X_CMCC_*, X_VSOL_*, etc.)
-  declare("InternetGatewayDevice.WANDevice.1.*", {path: refreshAt});
-  declare("InternetGatewayDevice.WANDevice.1.*.*", {path: refreshAt, value: refreshAt});
+  // Discover all vendor optical nodes under WANDevice.1 (X_HW_*, X_ZTE*, X_CT-COM_*, X_CMCC_*, X_CU_*, etc.)
+  // Also descend into nested optical containers such as X_CU_WANEPONInterfaceConfig.OpticalTransceiver.* without touching Stats.
+  const wanChildren = declare("InternetGatewayDevice.WANDevice.1.*", {path: refreshAt});
+  for (const obj of wanChildren) {
+    const seg = obj.path.split(".").pop();
+    if (!seg || seg === "WANConnectionDevice" || seg === "WANCommonInterfaceConfig") continue;
+    declare(obj.path + ".*", {path: refreshAt, value: refreshAt});
+    const nested = declare(obj.path + ".*", {path: refreshAt});
+    for (const sub of nested) {
+      const subName = sub.path.split(".").pop() || "";
+      if (!sub.value && /optic|pon|transceiver|laser|sfp/i.test(subName)) {
+        declare(sub.path + ".*", {path: refreshAt, value: refreshAt});
+      }
+    }
+  }
 
   // Deep optical subtrees only when present on the device (avoids 9005 faults on other OEMs)
   if (declare("InternetGatewayDevice.WANDevice.1.X_HW_DEBUG", {path: refreshAt}).size > 0) {
