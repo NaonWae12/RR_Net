@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -212,6 +213,7 @@ func (s *ACSService) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]gen
 				dev.SSID = reg.WiFiSSID
 			}
 			dev.WiFiUpdatedAt = reg.WiFiUpdatedAt
+			dev.TelemetryStatus, dev.TelemetryNote = computeTelemetryStatus(raw, dev)
 			devices = append(devices, dev)
 			matchedMap[reg.DeviceID] = true
 		}
@@ -225,7 +227,7 @@ func (s *ACSService) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]gen
 			if reg.OfflineAt != nil {
 				uptimeSec = int64(time.Since(*reg.OfflineAt).Seconds())
 			}
-			devices = append(devices, genieacs.DeviceSummary{
+			offlineDev := genieacs.DeviceSummary{
 				ID:             reg.DeviceID,
 				SerialNumber:   reg.SerialNumber,
 				Status:         "offline",
@@ -239,7 +241,9 @@ func (s *ACSService) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]gen
 				SSID:           reg.WiFiSSID,
 				WiFiPassword:   reg.WiFiPassword,
 				WiFiUpdatedAt:  reg.WiFiUpdatedAt,
-			})
+			}
+			offlineDev.TelemetryStatus, offlineDev.TelemetryNote = computeTelemetryStatus(nil, offlineDev)
+			devices = append(devices, offlineDev)
 		}
 	}
 
@@ -457,6 +461,7 @@ func (s *ACSService) GetDevice(ctx context.Context, tenantID uuid.UUID, deviceID
 			dev.SSID = reg.WiFiSSID
 		}
 		dev.WiFiUpdatedAt = reg.WiFiUpdatedAt
+		dev.TelemetryStatus, dev.TelemetryNote = computeTelemetryStatus(raw, dev)
 		return &dev, nil
 	}
 
@@ -1108,142 +1113,21 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		}
 	}
 
-	// Optical Power (RX / TX in dBm)
-	// Paths ordered: ZTE F609/F660 -> ZTE F460/ELWR -> Huawei -> China Telecom (X_CT-COM) -> Fiberhome -> Device.* (TR-181)
-	rxPath, rxStr := findFirstInTree(raw, []string{
-		// ZTE F609/F660 series
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.RXPower",
-		// ZTE F460 / ELWRP series (uses X_ZTE_COM_ prefix)
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.ReceivedOpticalPower",
-		// Huawei (including firmware typo 'Interafce' and standard 'Interface')
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.RxPower",
-		"InternetGatewayDevice.WANDevice.1.X_HuaweiManagerServer.LoopInfo.ReceiveOpticalPower",
-		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.RXPower",
-		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
-		// China Mobile CMCC / H1s-3 CMDC (0.1 uW linear scale)
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
-		// Fiberhome / VSOL
-		"InternetGatewayDevice.WANDevice.1.X_FH_PON.RXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.RXPower",
-		// TR-181 standard
-		"Device.Optical.Interface.1.RxPower",
-	})
-	dev.RxPowerDBm = parseOpticalPower(rxPath, rxStr)
+	// Optical Power (RX / TX in dBm), Temperature (°C), Voltage (V)
+	// Tier 1: GenieACS VirtualParameters (pre-normalized by ACS JS on Inform)
+	// Tier 2: Known vendor-specific paths
+	// Tier 3: Dynamic Tree Scanner fallback across WANDevice/Optical/DeviceInfo for unknown models
+	dev.RxPowerDBm = extractOpticalRX(raw)
+	dev.TxPowerDBm = extractOpticalTX(raw)
+	dev.TemperatureCelsius = extractOpticalTemp(raw)
+	dev.VoltageVolts = extractOpticalVoltage(raw)
 
-	txPath, txStr := findFirstInTree(raw, []string{
-		// ZTE F609/F660 series
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TXPower",
-		// ZTE F460 / ELWRP series
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransmitOpticalPower",
-		// Huawei (including firmware typo 'Interafce' and standard 'Interface')
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.TxPower",
-		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TXPower",
-		// China Telecom e8-C / GM220-S (0.1 uW linear scale)
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower",
-		// China Mobile CMCC / H1s-3 CMDC (0.1 uW linear scale)
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower",
-		// Fiberhome / VSOL
-		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TXPower",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TXPower",
-		// TR-181 standard
-		"Device.Optical.Interface.1.TxPower",
+	// Multi-SSID Info: scan all existing numeric WLAN indices dynamically (1..N)
+	wlanSlots := collectNumericIndices(raw, []string{
+		"InternetGatewayDevice.LANDevice.1.WLANConfiguration",
+		"Device.WiFi.SSID",
 	})
-	dev.TxPowerDBm = parseOpticalPower(txPath, txStr)
-
-	// Optical Transceiver / Device Temperature (in °C)
-	tempPath, tempStr := findFirstInTree(raw, []string{
-		// ZTE F609/F660/F460
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.Temperature",
-		"InternetGatewayDevice.DeviceInfo.MemoryStatus.Temperature",
-		"InternetGatewayDevice.DeviceInfo.X_ZTE_COM_DeviceInfo.Temperature",
-		"InternetGatewayDevice.DeviceInfo.Temperature",
-		// Huawei
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Temperature",
-		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverTemperature",
-		// China Telecom e8-C / GM220-S (SFF-8472 1/256 °C)
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature",
-		// China Mobile CMCC / H1s-3 CMDC (SFF-8472 1/256 °C)
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature",
-		// Fiberhome / VSOL / CMCC
-		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverTemperature",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.Temperature",
-		// TR-181 standard
-		"Device.Optical.Interface.1.TransceiverTemperature",
-		"Device.DeviceInfo.TemperatureStatus.TemperatureSensor.1.Value",
-	})
-	dev.TemperatureCelsius = parseOpticalTemperature(tempPath, tempStr)
-
-	// Optical Transceiver Supply Voltage (in Volts)
-	voltStr := findStringInTree(raw, []string{
-		// ZTE F609/F660/F460
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.SupplyVoltage",
-		// Huawei
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverSupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverSupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Voltage",
-		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverSupplyVoltage",
-		// China Telecom e8-C / GM220-S (includes firmware typo 'SupplyVottage')
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVottage",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVottage",
-		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverVoltage",
-		// China Mobile CMCC / H1s-3 CMDC (includes firmware typo 'SupplyVottage')
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVottage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVottage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverVoltage",
-		// Fiberhome / VSOL / CMCC
-		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverVoltage",
-		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverVoltage",
-		// TR-181 standard
-		"Device.Optical.Interface.1.TransceiverSupplyVoltage",
-		"Device.Optical.Interface.1.TransceiverVoltage",
-	})
-	if voltStr != "" {
-		if f, err := strconv.ParseFloat(voltStr, 64); err == nil {
-			switch {
-			case f > 10000:
-				f = f / 10000.0 // 100 uV (e.g. 33000 -> 3.3V)
-			case f > 50:
-				f = f / 1000.0 // mV (e.g. 3300 -> 3.3V)
-			}
-			if f >= 0.5 && f <= 15.0 {
-				dev.VoltageVolts = &f
-			}
-		}
-	}
-
-	// Multi-SSID Info: scan slots 1..8
-	for slot := 1; slot <= 8; slot++ {
+	for _, slot := range wlanSlots {
 		ssidName := findStringInTree(raw, []string{
 			fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.SSID", slot),
 			fmt.Sprintf("Device.WiFi.SSID.%d.SSID", slot),
@@ -1304,13 +1188,16 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		})
 	}
 
+	primaryWLANSlot := 1
 	if len(dev.SSIDList) > 0 {
-		// Default primary SSID is slot 1 or first enabled
+		// Default primary SSID is first slot or first enabled
 		dev.SSID = dev.SSIDList[0].SSID
+		primaryWLANSlot = dev.SSIDList[0].Index
 		for _, item := range dev.SSIDList {
 			if item.Enabled {
 				dev.SSID = item.SSID
 				dev.WiFiEnabled = true
+				primaryWLANSlot = item.Index
 				break
 			}
 		}
@@ -1328,32 +1215,36 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 
 	// WiFi Password extraction across multiple vendors (TR-098 & TR-181)
 	dev.WiFiPassword = findStringInTree(raw, []string{
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_ZTE-COM_KeyPassphrase",
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey",
-		"Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.PreSharedKey.1.KeyPassphrase", primaryWLANSlot),
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.KeyPassphrase", primaryWLANSlot),
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.X_ZTE-COM_KeyPassphrase", primaryWLANSlot),
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.PreSharedKey.1.PreSharedKey", primaryWLANSlot),
+		fmt.Sprintf("Device.WiFi.AccessPoint.%d.Security.KeyPassphrase", primaryWLANSlot),
 	})
 
 	dev.SecurityMode = findStringInTree(raw, []string{
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.BeaconType",
-		"Device.WiFi.AccessPoint.1.Security.ModeEnabled",
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.BeaconType", primaryWLANSlot),
+		fmt.Sprintf("Device.WiFi.AccessPoint.%d.Security.ModeEnabled", primaryWLANSlot),
 	})
 	if chStr := findStringInTree(raw, []string{
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Channel",
-		"Device.WiFi.Radio.1.Channel",
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.Channel", primaryWLANSlot),
+		fmt.Sprintf("Device.WiFi.Radio.%d.Channel", primaryWLANSlot),
 	}); chStr != "" {
 		dev.WiFiChannel, _ = strconv.Atoi(chStr)
 	}
 	if pwrStr := findStringInTree(raw, []string{
-		"InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TransmitPower",
-		"Device.WiFi.Radio.1.TransmitPower",
+		fmt.Sprintf("InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.TransmitPower", primaryWLANSlot),
+		fmt.Sprintf("Device.WiFi.Radio.%d.TransmitPower", primaryWLANSlot),
 	}); pwrStr != "" {
 		dev.WiFiTxPower, _ = strconv.Atoi(pwrStr)
 	}
 
-	// Connected Hosts (LAN/WLAN client devices)
-	for hostIdx := 1; hostIdx <= 32; hostIdx++ {
+	// Connected Hosts (LAN/WLAN client devices) scanned dynamically across all existing indices
+	hostIndices := collectNumericIndices(raw, []string{
+		"InternetGatewayDevice.LANDevice.1.Hosts.Host",
+		"Device.Hosts.Host",
+	})
+	for _, hostIdx := range hostIndices {
 		mac := findStringInTree(raw, []string{
 			fmt.Sprintf("InternetGatewayDevice.LANDevice.1.Hosts.Host.%d.MACAddress", hostIdx),
 			fmt.Sprintf("Device.Hosts.Host.%d.PhysAddress", hostIdx),
@@ -1404,6 +1295,7 @@ func (s *ACSService) normalizeDevice(raw map[string]interface{}) genieacs.Device
 		}
 	}
 
+	dev.TelemetryStatus, dev.TelemetryNote = computeTelemetryStatus(raw, dev)
 	return dev
 }
 
@@ -1509,118 +1401,108 @@ func isValidMAC(mac string) bool {
 	return mac != "" && mac != "00:00:00:00:00:00" && mac != "00-00-00-00-00-00"
 }
 
-// extractWANConfigs collects WANPPPConnection and WANIPConnection instances across WANConnectionDevice 1..4.
+// extractWANConfigs dynamically scans WANDevice, WANConnectionDevice, WANPPPConnection, and WANIPConnection instances.
 func extractWANConfigs(raw map[string]interface{}) []genieacs.WANConfig {
 	var list []genieacs.WANConfig
-	for slot := 1; slot <= 4; slot++ {
-		slotVLAN := findStringInTree(raw, []string{
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANEthernetInterfaceConfig.VLANIDMark", slot),
-		})
+	wanDevIndices := collectNumericIndices(raw, []string{"InternetGatewayDevice.WANDevice"})
+	if len(wanDevIndices) == 0 {
+		wanDevIndices = []int{1}
+	}
 
-		// 1. WAN PPP Connections (PPPoE / Bridged PPP) across instances 1..4
-		for inst := 1; inst <= 4; inst++ {
-			prefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.%d", slot, inst)
-			username := findStringInTree(raw, []string{prefix + ".Username"})
-			connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
-			status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
-			extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
-			name := findStringInTree(raw, []string{prefix + ".Name"})
+	for _, wanDevIdx := range wanDevIndices {
+		connBase := fmt.Sprintf("InternetGatewayDevice.WANDevice.%d.WANConnectionDevice", wanDevIdx)
+		slots := collectNumericIndices(raw, []string{connBase})
+		for _, slot := range slots {
+			slotPrefix := fmt.Sprintf("%s.%d", connBase, slot)
+			slotVLAN := findStringInTree(raw, []string{
+				slotPrefix + ".WANEthernetInterfaceConfig.VLANIDMark",
+			})
 
-			if username == "" && extIP == "" && connType == "" && name == "" {
-				continue
+			// 1. WAN PPP Connections (PPPoE / Bridged PPP) across all dynamic instances
+			pppInsts := collectNumericIndices(raw, []string{slotPrefix + ".WANPPPConnection"})
+			for _, inst := range pppInsts {
+				prefix := fmt.Sprintf("%s.WANPPPConnection.%d", slotPrefix, inst)
+				username := findStringInTree(raw, []string{prefix + ".Username"})
+				connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
+				status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
+				extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
+				name := findStringInTree(raw, []string{prefix + ".Name"})
+
+				if username == "" && extIP == "" && connType == "" && name == "" {
+					continue
+				}
+
+				wanMode := "PPPoE"
+				if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
+					wanMode = "Bridge"
+				}
+				list = append(list, buildWANConfigEntry(raw, prefix, len(list)+1, name, wanMode, username, status, extIP, "PPPoE", slotVLAN))
 			}
 
-			wanMode := "PPPoE"
-			if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
-				wanMode = "Bridge"
-			}
-			natStr := findStringInTree(raw, []string{prefix + ".NATEnable", prefix + ".NATEnabled"})
-			serviceList := findStringInTree(raw, []string{
-				prefix + ".X_HW_ServiceList",
-				prefix + ".X_ZTE-COM_ServiceList",
-				prefix + ".X_CMCC_ServiceList",
-				prefix + ".X_CT-COM_ServiceList",
-			})
-			vlanStr := findStringInTree(raw, []string{
-				prefix + ".X_HW_VLAN",
-				prefix + ".X_ZTE-COM_VLAN",
-				prefix + ".X_CMCC_VLANIDMark",
-				prefix + ".X_CT-COM_VLANIDMark",
-			})
-			if vlanStr == "" {
-				vlanStr = slotVLAN
-			}
-			vlanID, _ := strconv.Atoi(vlanStr)
+			// 2. WAN IP Connections (DHCP / Static / IP_Bridged) across all dynamic instances
+			ipInsts := collectNumericIndices(raw, []string{slotPrefix + ".WANIPConnection"})
+			for _, inst := range ipInsts {
+				prefix := fmt.Sprintf("%s.WANIPConnection.%d", slotPrefix, inst)
+				connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
+				addrType := findStringInTree(raw, []string{prefix + ".AddressingType"})
+				status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
+				extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
+				name := findStringInTree(raw, []string{prefix + ".Name"})
 
-			list = append(list, genieacs.WANConfig{
-				Index:            len(list) + 1,
-				Name:             name,
-				Mode:             wanMode,
-				Username:         username,
-				VLANID:           vlanID,
-				ConnectionStatus: status,
-				ExternalIP:       extIP,
-				DefaultGateway:   findStringInTree(raw, []string{prefix + ".DefaultGateway"}),
-				DNSServers:       findStringInTree(raw, []string{prefix + ".DNSServers"}),
-				MACAddress:       findStringInTree(raw, []string{prefix + ".MACAddress"}),
-				NATEnabled:       (natStr == "1" || strings.EqualFold(natStr, "true")),
-				ServiceList:      serviceList,
-				AddressingType:   "PPPoE",
-			})
-		}
+				if extIP == "" && connType == "" && addrType == "" && name == "" {
+					continue
+				}
 
-		// 2. WAN IP Connections (DHCP / Static / IP_Bridged) across instances 1..4
-		for inst := 1; inst <= 4; inst++ {
-			prefix := fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANIPConnection.%d", slot, inst)
-			connType := findStringInTree(raw, []string{prefix + ".ConnectionType"})
-			addrType := findStringInTree(raw, []string{prefix + ".AddressingType"})
-			status := findStringInTree(raw, []string{prefix + ".ConnectionStatus"})
-			extIP := findStringInTree(raw, []string{prefix + ".ExternalIPAddress"})
-			name := findStringInTree(raw, []string{prefix + ".Name"})
-
-			if extIP == "" && connType == "" && addrType == "" && name == "" {
-				continue
+				wanMode := "IPoE"
+				if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
+					wanMode = "Bridge"
+				}
+				list = append(list, buildWANConfigEntry(raw, prefix, len(list)+1, name, wanMode, "", status, extIP, addrType, slotVLAN))
 			}
-
-			wanMode := "IPoE"
-			if strings.Contains(strings.ToUpper(connType), "BRIDGE") {
-				wanMode = "Bridge"
-			}
-			natStr := findStringInTree(raw, []string{prefix + ".NATEnable", prefix + ".NATEnabled"})
-			serviceList := findStringInTree(raw, []string{
-				prefix + ".X_HW_ServiceList",
-				prefix + ".X_ZTE-COM_ServiceList",
-				prefix + ".X_CMCC_ServiceList",
-				prefix + ".X_CT-COM_ServiceList",
-			})
-			vlanStr := findStringInTree(raw, []string{
-				prefix + ".X_HW_VLAN",
-				prefix + ".X_ZTE-COM_VLAN",
-				prefix + ".X_CMCC_VLANIDMark",
-				prefix + ".X_CT-COM_VLANIDMark",
-			})
-			if vlanStr == "" {
-				vlanStr = slotVLAN
-			}
-			vlanID, _ := strconv.Atoi(vlanStr)
-
-			list = append(list, genieacs.WANConfig{
-				Index:            len(list) + 1,
-				Name:             name,
-				Mode:             wanMode,
-				VLANID:           vlanID,
-				ConnectionStatus: status,
-				ExternalIP:       extIP,
-				DefaultGateway:   findStringInTree(raw, []string{prefix + ".DefaultGateway"}),
-				DNSServers:       findStringInTree(raw, []string{prefix + ".DNSServers"}),
-				MACAddress:       findStringInTree(raw, []string{prefix + ".MACAddress"}),
-				NATEnabled:       (natStr == "1" || strings.EqualFold(natStr, "true")),
-				ServiceList:      serviceList,
-				AddressingType:   addrType,
-			})
 		}
 	}
 	return list
+}
+
+func buildWANConfigEntry(
+	raw map[string]interface{},
+	prefix string,
+	index int,
+	name, mode, username, status, extIP, addrType, slotVLAN string,
+) genieacs.WANConfig {
+	natStr := findStringInTree(raw, []string{prefix + ".NATEnable", prefix + ".NATEnabled"})
+	serviceList := findStringInTree(raw, []string{
+		prefix + ".X_HW_ServiceList",
+		prefix + ".X_ZTE-COM_ServiceList",
+		prefix + ".X_CMCC_ServiceList",
+		prefix + ".X_CT-COM_ServiceList",
+	})
+	vlanStr := findStringInTree(raw, []string{
+		prefix + ".X_HW_VLAN",
+		prefix + ".X_ZTE-COM_VLAN",
+		prefix + ".X_CMCC_VLANIDMark",
+		prefix + ".X_CT-COM_VLANIDMark",
+	})
+	if vlanStr == "" {
+		vlanStr = slotVLAN
+	}
+	vlanID, _ := strconv.Atoi(vlanStr)
+
+	return genieacs.WANConfig{
+		Index:            index,
+		Name:             name,
+		Mode:             mode,
+		Username:         username,
+		VLANID:           vlanID,
+		ConnectionStatus: status,
+		ExternalIP:       extIP,
+		DefaultGateway:   findStringInTree(raw, []string{prefix + ".DefaultGateway"}),
+		DNSServers:       findStringInTree(raw, []string{prefix + ".DNSServers"}),
+		MACAddress:       findStringInTree(raw, []string{prefix + ".MACAddress"}),
+		NATEnabled:       (natStr == "1" || strings.EqualFold(natStr, "true")),
+		ServiceList:      serviceList,
+		AddressingType:   addrType,
+	}
 }
 
 // selectPrimaryWAN picks the most representative WAN connection (preferring connected routed WANs with a valid IP).
@@ -1779,18 +1661,433 @@ func findUptimeInTree(m map[string]interface{}, paths []string) (int64, time.Tim
 	return 0, time.Time{}
 }
 
-// extractPPPoEUsername searches for WAN PPPoE username configured on the ONT device.
+// extractPPPoEUsername searches for WAN PPPoE username configured on the ONT device dynamically.
 func extractPPPoEUsername(raw map[string]interface{}) string {
 	var candidates []string
-	for slot := 1; slot <= 4; slot++ {
-		candidates = append(candidates,
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.1.Username", slot),
-			fmt.Sprintf("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d.WANPPPConnection.2.Username", slot),
-			fmt.Sprintf("Device.PPP.Interface.%d.Username", slot),
-		)
+	wanDevs := collectNumericIndices(raw, []string{"InternetGatewayDevice.WANDevice"})
+	if len(wanDevs) == 0 {
+		wanDevs = []int{1}
 	}
-	candidates = append(candidates,
-		"Device.IP.Interface.1.Username",
-	)
+	for _, wd := range wanDevs {
+		connBase := fmt.Sprintf("InternetGatewayDevice.WANDevice.%d.WANConnectionDevice", wd)
+		for _, slot := range collectNumericIndices(raw, []string{connBase}) {
+			pppBase := fmt.Sprintf("%s.%d.WANPPPConnection", connBase, slot)
+			for _, inst := range collectNumericIndices(raw, []string{pppBase}) {
+				candidates = append(candidates, fmt.Sprintf("%s.%d.Username", pppBase, inst))
+			}
+		}
+	}
+	for _, idx := range collectNumericIndices(raw, []string{"Device.PPP.Interface"}) {
+		candidates = append(candidates, fmt.Sprintf("Device.PPP.Interface.%d.Username", idx))
+	}
+	candidates = append(candidates, "Device.IP.Interface.1.Username")
 	return findStringInTree(raw, candidates)
+}
+
+func extractOpticalRX(raw map[string]interface{}) *float64 {
+	if _, vp := findFirstInTree(raw, []string{"VirtualParameters.RXPower"}); vp != "" {
+		if v := parseOpticalPower("VirtualParameters.RXPower", vp); v != nil && *v >= -50 && *v <= 5 {
+			return v
+		}
+	}
+	rxPath, rxStr := findFirstInTree(raw, []string{
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.ReceivedOpticalPower",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.RxPower",
+		"InternetGatewayDevice.WANDevice.1.X_HuaweiManagerServer.LoopInfo.ReceiveOpticalPower",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_FH_PON.RXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.RXPower",
+		"Device.Optical.Interface.1.RxPower",
+	})
+	if v := parseOpticalPower(rxPath, rxStr); v != nil {
+		return v
+	}
+	return scanOpticalMetricInTree(raw, []string{"InternetGatewayDevice.WANDevice", "Device.Optical"}, func(path, key, val string) *float64 {
+		if !matchesOpticalKey(key, []string{"rxpower", "receiveopticalpower", "receivedopticalpower", "opticalrxpower", "ponrxpower", "opticrxpower", "rxopticalpower"}) {
+			return nil
+		}
+		if v := parseOpticalPowerDynamic(path, val, false); v != nil && *v >= -50 && *v <= 5 {
+			return v
+		}
+		return nil
+	})
+}
+
+func extractOpticalTX(raw map[string]interface{}) *float64 {
+	if _, vp := findFirstInTree(raw, []string{"VirtualParameters.TXPower"}); vp != "" {
+		if v := parseOpticalPower("VirtualParameters.TXPower", vp); v != nil && *v >= -15 && *v <= 15 {
+			return v
+		}
+	}
+	txPath, txStr := findFirstInTree(raw, []string{
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransmitOpticalPower",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.TxPower",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TXPower",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TXPower",
+		"Device.Optical.Interface.1.TxPower",
+	})
+	if v := parseOpticalPower(txPath, txStr); v != nil {
+		return v
+	}
+	return scanOpticalMetricInTree(raw, []string{"InternetGatewayDevice.WANDevice", "Device.Optical"}, func(path, key, val string) *float64 {
+		if !matchesOpticalKey(key, []string{"txpower", "transmitopticalpower", "transmittedopticalpower", "opticaltxpower", "pontxpower", "optictxpower", "txopticalpower"}) {
+			return nil
+		}
+		if v := parseOpticalPowerDynamic(path, val, true); v != nil && *v >= -15 && *v <= 15 {
+			return v
+		}
+		return nil
+	})
+}
+
+func extractOpticalTemp(raw map[string]interface{}) *float64 {
+	if _, vp := findFirstInTree(raw, []string{"VirtualParameters.Temperature"}); vp != "" {
+		if v := parseOpticalTemperature("VirtualParameters.Temperature", vp); v != nil {
+			return v
+		}
+	}
+	tempPath, tempStr := findFirstInTree(raw, []string{
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.Temperature",
+		"InternetGatewayDevice.DeviceInfo.MemoryStatus.Temperature",
+		"InternetGatewayDevice.DeviceInfo.X_ZTE_COM_DeviceInfo.Temperature",
+		"InternetGatewayDevice.DeviceInfo.Temperature",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Temperature",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverTemperature",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.Temperature",
+		"Device.Optical.Interface.1.TransceiverTemperature",
+		"Device.DeviceInfo.TemperatureStatus.TemperatureSensor.1.Value",
+	})
+	if v := parseOpticalTemperature(tempPath, tempStr); v != nil {
+		return v
+	}
+	return scanOpticalMetricInTree(raw, []string{"InternetGatewayDevice.WANDevice", "Device.Optical", "InternetGatewayDevice.DeviceInfo", "Device.DeviceInfo"}, func(path, key, val string) *float64 {
+		if !matchesOpticalKey(key, []string{"transceivertemperature", "optictemperature", "pontemperature", "temperature"}) {
+			return nil
+		}
+		// Avoid misclassifying X_*/generic SFF-8472 1/256 °C when value >= 5120
+		if v := parseOpticalTemperatureDynamic(path, val); v != nil {
+			return v
+		}
+		return nil
+	})
+}
+
+func extractOpticalVoltage(raw map[string]interface{}) *float64 {
+	if _, vp := findFirstInTree(raw, []string{"VirtualParameters.SupplyVoltage"}); vp != "" {
+		if v := parseOpticalVoltage(vp); v != nil {
+			return v
+		}
+	}
+	voltStr := findStringInTree(raw, []string{
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverSupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverSupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.Voltage",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_HW_PON_INTERFACECONFIG.TransceiverSupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.SupplyVottage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_FH_PON.TransceiverVoltage",
+		"InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.TransceiverVoltage",
+		"Device.Optical.Interface.1.TransceiverSupplyVoltage",
+		"Device.Optical.Interface.1.TransceiverVoltage",
+	})
+	if v := parseOpticalVoltage(voltStr); v != nil {
+		return v
+	}
+	return scanOpticalMetricInTree(raw, []string{"InternetGatewayDevice.WANDevice", "Device.Optical"}, func(_, key, val string) *float64 {
+		if !matchesOpticalKey(key, []string{"supplyvoltage", "supplyvottage", "transceivervoltage", "transceiversupplyvoltage", "opticvoltage", "voltage"}) {
+			return nil
+		}
+		return parseOpticalVoltage(val)
+	})
+}
+
+func parseOpticalVoltage(rawVal string) *float64 {
+	if rawVal == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(rawVal, 64)
+	if err != nil {
+		return nil
+	}
+	switch {
+	case f > 10000:
+		f = f / 10000.0 // 100 uV (e.g. 32910 -> 3.291V)
+	case f > 50:
+		f = f / 1000.0 // mV (e.g. 3227 -> 3.227V)
+	}
+	if f >= 0.5 && f <= 15.0 {
+		return &f
+	}
+	return nil
+}
+
+func parseOpticalPowerDynamic(path, rawVal string, isTX bool) *float64 {
+	if rawVal == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(rawVal, 64)
+	if err != nil {
+		return nil
+	}
+	isVendorCustom := strings.Contains(path, ".X_")
+	if isVendorCustom {
+		if !isTX && f > 5 {
+			dbm := 10.0 * math.Log10(f*0.0001)
+			return &dbm
+		}
+		if isTX && f >= 1000 {
+			dbm := 10.0 * math.Log10(f*0.0001)
+			return &dbm
+		}
+	}
+	return parseOpticalPower(path, rawVal)
+}
+
+func parseOpticalTemperatureDynamic(path, rawVal string) *float64 {
+	if rawVal == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(rawVal, 64)
+	if err != nil {
+		return nil
+	}
+	if strings.Contains(path, ".X_") && f >= 5120 && f <= 22000 {
+		c := f / 256.0
+		if c >= -20 && c <= 125 {
+			return &c
+		}
+	}
+	return parseOpticalTemperature(path, rawVal)
+}
+
+func matchesOpticalKey(key string, allowed []string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+	for _, blocked := range []string{"threshold", "alarm", "max", "min", "high", "low", "warn", "bias", "current", "offset"} {
+		if strings.Contains(norm, blocked) {
+			return false
+		}
+	}
+	for _, candidate := range allowed {
+		if norm == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func scanOpticalMetricInTree(
+	raw map[string]interface{},
+	roots []string,
+	matcher func(path, key, val string) *float64,
+) *float64 {
+	for _, root := range roots {
+		sub := getSubMap(raw, root)
+		if sub == nil {
+			continue
+		}
+		if res := walkMetricTree(sub, root, 0, matcher); res != nil {
+			return res
+		}
+	}
+	return nil
+}
+
+func walkMetricTree(
+	node map[string]interface{},
+	prefix string,
+	depth int,
+	matcher func(path, key, val string) *float64,
+) *float64 {
+	if depth > 6 || node == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(node))
+	for k := range node {
+		if strings.HasPrefix(k, "_") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		child := node[k]
+		childPath := prefix + "." + k
+		childMap, ok := child.(map[string]interface{})
+		if ok {
+			if v, hasVal := childMap["_value"]; hasVal && v != nil {
+				strVal := strings.TrimSpace(fmt.Sprintf("%v", v))
+				if strVal != "" && strVal != "<nil>" {
+					if parsed := matcher(childPath, k, strVal); parsed != nil {
+						return parsed
+					}
+				}
+			}
+			if res := walkMetricTree(childMap, childPath, depth+1, matcher); res != nil {
+				return res
+			}
+			continue
+		}
+		if child != nil {
+			strVal := strings.TrimSpace(fmt.Sprintf("%v", child))
+			if strVal != "" && strVal != "<nil>" {
+				if parsed := matcher(childPath, k, strVal); parsed != nil {
+					return parsed
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func getSubMap(m map[string]interface{}, path string) map[string]interface{} {
+	if m == nil || path == "" {
+		return nil
+	}
+	var current interface{} = m
+	for _, part := range strings.Split(path, ".") {
+		currMap, ok := current.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		current, ok = currMap[part]
+		if !ok || current == nil {
+			return nil
+		}
+	}
+	res, _ := current.(map[string]interface{})
+	return res
+}
+
+func sortedNumericKeys(m map[string]interface{}) []int {
+	if len(m) == 0 {
+		return nil
+	}
+	var indices []int
+	for k := range m {
+		if strings.HasPrefix(k, "_") {
+			continue
+		}
+		if idx, err := strconv.Atoi(k); err == nil && idx > 0 {
+			indices = append(indices, idx)
+		}
+	}
+	sort.Ints(indices)
+	return indices
+}
+
+func collectNumericIndices(raw map[string]interface{}, paths []string) []int {
+	seen := make(map[int]struct{})
+	var merged []int
+	for _, p := range paths {
+		for _, idx := range sortedNumericKeys(getSubMap(raw, p)) {
+			if _, exists := seen[idx]; !exists {
+				seen[idx] = struct{}{}
+				merged = append(merged, idx)
+			}
+		}
+	}
+	sort.Ints(merged)
+	return merged
+}
+
+func hasScannedOpticalTree(raw map[string]interface{}) bool {
+	if raw == nil {
+		return false
+	}
+	if getSubMap(raw, "Device.Optical.Interface") != nil {
+		return true
+	}
+	wan1 := getSubMap(raw, "InternetGatewayDevice.WANDevice.1")
+	if wan1 == nil {
+		return false
+	}
+	nonConnChildren := 0
+	for k := range wan1 {
+		if strings.HasPrefix(k, "_") || k == "WANConnectionDevice" {
+			continue
+		}
+		nonConnChildren++
+		upper := strings.ToUpper(k)
+		if strings.Contains(upper, "PON") || strings.Contains(upper, "OPTIC") ||
+			strings.Contains(upper, "EPON") || strings.Contains(upper, "GPON") ||
+			strings.HasPrefix(upper, "X_") {
+			return true
+		}
+	}
+	return nonConnChildren >= 2
+}
+
+func computeTelemetryStatus(raw map[string]interface{}, dev genieacs.DeviceSummary) (string, string) {
+	hasOptical := dev.RxPowerDBm != nil || dev.TxPowerDBm != nil
+	hasWiFiOrWAN := dev.SSID != "" || len(dev.SSIDList) > 0 || len(dev.WANList) > 0
+	hasWiFiTree := getSubMap(raw, "InternetGatewayDevice.LANDevice.1.WLANConfiguration") != nil ||
+		getSubMap(raw, "Device.WiFi.SSID") != nil
+
+	if dev.Status != "online" {
+		if !hasOptical && !hasWiFiOrWAN {
+			return "offline_unsynced", "Modem offline sebelum sinkronisasi telemetri awal selesai"
+		}
+		if !hasOptical {
+			return "offline_unsynced", "Data redaman optik belum tersinkron saat modem terakhir online"
+		}
+		return "ready", ""
+	}
+
+	if hasOptical {
+		if dev.SSID == "" && len(dev.SSIDList) == 0 && !hasWiFiTree {
+			return "syncing", "Redaman optik terbaca, menunggu sinkronisasi data WiFi/SSID dari ACS..."
+		}
+		return "ready", ""
+	}
+
+	if hasScannedOpticalTree(raw) {
+		return "unsupported", "Modem tidak mengekspos parameter redaman optik via TR-069"
+	}
+	return "syncing", "Modem online, menunggu ACS mengambil parameter optik & WiFi..."
 }

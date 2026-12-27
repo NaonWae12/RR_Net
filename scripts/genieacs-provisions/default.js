@@ -1,36 +1,52 @@
 // ============================================================
-// Provision: default - Auto-fetch ONT Telemetry, WAN, WiFi & Hosts
-// Ensures optical RX/TX, temperature, supply voltage, SSIDs, and
-// WAN state are populated automatically without manual refresh.
+// Provision: default - Wildcard Auto-Fetch for ONT Telemetry, WAN, WiFi & Hosts
+// Works across Huawei, ZTE, GM220-S, CMDC, FiberHome, VSOL, CDATA, and TR-181.
 // ============================================================
 
 const refreshAt = now - 3600000; // Refresh at most once per hour (and always on new/booting device)
 
-// TR-098 Core Identity & Uptime
-declare("InternetGatewayDevice.DeviceInfo.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", {value: refreshAt});
+// Check whether device uses TR-098 (InternetGatewayDevice) or TR-181 (Device)
+const hasIGD = declare("InternetGatewayDevice.DeviceInfo", {path: refreshAt}).size > 0;
 
-// Optical Power, Temperature, Voltage (Huawei, ZTE, China Telecom GM220-S, FiberHome, VSOL) & WAN Connections
-declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_ZTE-FTTH_WANPONInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CT-COM_WANIndex", {value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_FH_PON.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.*", {path: refreshAt, value: refreshAt});
+if (hasIGD) {
+  // Core identity, uptime & periodic inform state
+  declare("InternetGatewayDevice.DeviceInfo.*", {path: refreshAt, value: refreshAt});
+  declare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", {value: refreshAt});
 
-// WiFi SSIDs, Security & Connected LAN/WLAN Hosts
-declare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.*", {path: refreshAt, value: refreshAt});
-declare("InternetGatewayDevice.LANDevice.1.Hosts.*", {path: refreshAt, value: refreshAt});
+  // Discover all vendor optical nodes under WANDevice.1 (X_HW_*, X_ZTE*, X_CT-COM_*, X_CMCC_*, X_VSOL_*, etc.)
+  declare("InternetGatewayDevice.WANDevice.1.*", {path: refreshAt});
+  declare("InternetGatewayDevice.WANDevice.1.*.*", {path: refreshAt, value: refreshAt});
 
-// TR-181 Fallback (ignored automatically on TR-098 devices)
-declare("Device.DeviceInfo.*", {path: refreshAt, value: refreshAt});
-declare("Device.Optical.*", {path: refreshAt, value: refreshAt});
-declare("Device.WiFi.*", {path: refreshAt, value: refreshAt});
-declare("Device.Hosts.*", {path: refreshAt, value: refreshAt});
+  // Deep optical subtrees only when present on the device (avoids 9005 faults on other OEMs)
+  if (declare("InternetGatewayDevice.WANDevice.1.X_HW_DEBUG", {path: refreshAt}).size > 0) {
+    declare("InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.SMP.OPTIC.*", {path: refreshAt, value: refreshAt});
+  }
+  if (declare("InternetGatewayDevice.WANDevice.1.X_CMCC_ONU", {path: refreshAt}).size > 0) {
+    declare("InternetGatewayDevice.WANDevice.1.X_CMCC_ONU.PON.*", {path: refreshAt, value: refreshAt});
+  }
+  if (declare("InternetGatewayDevice.Optical", {path: refreshAt}).size > 0) {
+    declare("InternetGatewayDevice.Optical.*.*", {path: refreshAt, value: refreshAt});
+  }
+
+  // All WAN Connection slots & instances (PPPoE, IPoE, Bridge)
+  declare("InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.*.*", {path: refreshAt, value: refreshAt});
+
+  // All WiFi SSIDs, security settings & passphrases
+  declare("InternetGatewayDevice.LANDevice.*.WLANConfiguration.*.*", {path: refreshAt, value: refreshAt});
+  declare("InternetGatewayDevice.LANDevice.*.WLANConfiguration.*.PreSharedKey.*.*", {path: refreshAt, value: refreshAt});
+
+  // Connected LAN/WLAN hosts
+  declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.*", {path: refreshAt, value: refreshAt});
+} else {
+  // TR-181 fallback
+  declare("Device.DeviceInfo.*", {path: refreshAt, value: refreshAt});
+  declare("Device.ManagementServer.PeriodicInformInterval", {value: refreshAt});
+  declare("Device.Optical.Interface.*.*", {path: refreshAt, value: refreshAt});
+  declare("Device.WiFi.SSID.*.*", {path: refreshAt, value: refreshAt});
+  declare("Device.WiFi.Radio.*.*", {path: refreshAt, value: refreshAt});
+  declare("Device.WiFi.AccessPoint.*.*.*", {path: refreshAt, value: refreshAt});
+  declare("Device.Hosts.Host.*.*", {path: refreshAt, value: refreshAt});
+}
+
+// Compute unified VirtualParameters from whichever vendor paths exist
+declare("VirtualParameters.*", {value: refreshAt});

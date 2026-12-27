@@ -1373,6 +1373,8 @@ export interface ONTDevice {
   online_at?: string;
   offline_at?: string;
   inform_interval?: number;
+  telemetry_status?: 'ready' | 'syncing' | 'unsupported' | 'offline_unsynced';
+  telemetry_note?: string;
   wan?: WANConfig;
   wan_list?: WANConfig[];
 }

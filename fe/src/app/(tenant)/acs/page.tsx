@@ -438,9 +438,45 @@ export default function ACSPage() {
     return matchesSearch && matchesStatus;
   });
 
-  // Signal badge helper
-  const renderSignalBadge = (rx?: number | null) => {
+  // Signal badge helper with clear telemetry sync state so users know why RX isn't shown yet
+  const renderSignalBadge = (rx?: number | null, dev?: ONTDevice) => {
     if (rx === undefined || rx === null) {
+      if (dev?.telemetry_status === "syncing") {
+        return (
+          <Badge
+            variant="outline"
+            title={dev.telemetry_note || "Menunggu modem mengirim parameter optik dari ACS"}
+            className="bg-blue-50 text-blue-700 border-blue-200 font-medium text-[11px] gap-1 animate-pulse"
+          >
+            <RotateCw className="w-3 h-3 animate-spin" />
+            Sinkronisasi...
+          </Badge>
+        );
+      }
+      if (dev?.telemetry_status === "unsupported") {
+        return (
+          <Badge
+            variant="outline"
+            title={dev.telemetry_note || "Modem tidak mengekspos parameter redaman optik via TR-069"}
+            className="bg-amber-50/70 text-amber-700 border-amber-200 font-medium text-[11px] gap-1"
+          >
+            <Info className="w-3 h-3" />
+            Tidak Didukung
+          </Badge>
+        );
+      }
+      if (dev?.telemetry_status === "offline_unsynced") {
+        return (
+          <Badge
+            variant="outline"
+            title={dev.telemetry_note || "Modem offline sebelum sinkronisasi telemetri selesai"}
+            className="bg-slate-50 text-slate-500 border-slate-200 font-medium text-[11px] gap-1"
+          >
+            <Clock className="w-3 h-3" />
+            Belum Tersinkron
+          </Badge>
+        );
+      }
       return <Badge variant="outline" className="text-slate-400 font-mono text-xs">N/A</Badge>;
     }
     if (rx >= -24.0) {
@@ -784,7 +820,7 @@ export default function ACSPage() {
 
                       {/* Redaman Optik */}
                       <td className="py-3 px-4">
-                        {renderSignalBadge(dev.rx_power_dbm)}
+                        {renderSignalBadge(dev.rx_power_dbm, dev)}
                       </td>
 
                       {/* WiFi SSID */}
@@ -801,6 +837,21 @@ export default function ACSPage() {
                               )}
                             </div>
                           </div>
+                        ) : dev.telemetry_status === "syncing" ? (
+                          <span
+                            title={dev.telemetry_note || "Menunggu sinkronisasi data WiFi dari ACS"}
+                            className="inline-flex items-center gap-1 text-[11px] text-blue-600 font-medium"
+                          >
+                            <RotateCw className="w-3 h-3 animate-spin" />
+                            Sinkronisasi...
+                          </span>
+                        ) : dev.telemetry_status === "offline_unsynced" ? (
+                          <span
+                            title={dev.telemetry_note || "Modem offline sebelum data WiFi tersinkron"}
+                            className="text-[11px] text-slate-400"
+                          >
+                            Belum tersinkron
+                          </span>
                         ) : (
                           <span className="text-slate-400">-</span>
                         )}
@@ -1697,12 +1748,45 @@ export default function ACSPage() {
                 </div>
               </div>
 
+              {selectedDevice.telemetry_status && selectedDevice.telemetry_status !== "ready" && (
+                <div
+                  className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs ${
+                    selectedDevice.telemetry_status === "syncing"
+                      ? "bg-blue-50 border-blue-200 text-blue-800"
+                      : selectedDevice.telemetry_status === "unsupported"
+                      ? "bg-amber-50 border-amber-200 text-amber-800"
+                      : "bg-slate-50 border-slate-200 text-slate-700"
+                  }`}
+                >
+                  {selectedDevice.telemetry_status === "syncing" ? (
+                    <RotateCw className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5" />
+                  ) : selectedDevice.telemetry_status === "unsupported" ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Clock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <div className="font-semibold">
+                      {selectedDevice.telemetry_status === "syncing"
+                        ? "Telemetri Sedang Disinkronkan"
+                        : selectedDevice.telemetry_status === "unsupported"
+                        ? "Parameter Optik Tidak Terekspos"
+                        : "Telemetri Belum Tersinkron"}
+                    </div>
+                    <p className="text-[11px] opacity-90 mt-0.5">
+                      {selectedDevice.telemetry_note ||
+                        "Data lengkap akan otomatis terisi setelah siklus Periodic Inform berikutnya atau klik tombol Refresh TR-069."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Telemetri Optik, Daya & Hardware */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <span className="text-slate-600 block text-[11px] font-medium">Optical RX Power</span>
                   <div className="mt-1">
-                    {renderSignalBadge(selectedDevice.rx_power_dbm)}
+                    {renderSignalBadge(selectedDevice.rx_power_dbm, selectedDevice)}
                   </div>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">

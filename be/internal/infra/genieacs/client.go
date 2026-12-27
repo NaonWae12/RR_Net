@@ -99,6 +99,8 @@ type DeviceSummary struct {
 	InformInterval     int             `json:"inform_interval,omitempty"`
 	WAN                *WANConfig      `json:"wan,omitempty"`
 	WANList            []WANConfig     `json:"wan_list,omitempty"`
+	TelemetryStatus    string          `json:"telemetry_status,omitempty"` // ready, syncing, unsupported, offline_unsynced
+	TelemetryNote      string          `json:"telemetry_note,omitempty"`
 }
 
 // TaskRequest represents a task sent to GenieACS NBI.
